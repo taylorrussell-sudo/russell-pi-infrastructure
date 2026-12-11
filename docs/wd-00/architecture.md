@@ -1,6 +1,6 @@
 # WD-00 Home Assistant Core upgrade and recovery architecture
 
-Design dated 2026-12-11 UTC. Status is proposed for independent review.
+Design dated 2026-12-11 UTC. The reviewed refinements and toolkit are presented for implementation review. Production execution remains a separate gate.
 
 ## Scope and entry points
 
@@ -12,13 +12,15 @@ Design dated 2026-12-11 UTC. Status is proposed for independent review.
 | Failure modes, thresholds and stop conditions | [Risk register](risks.md) |
 | Reboot, clients, integrations and HA-MCP | [Acceptance matrix](acceptance.md) |
 | Execution order and review gates | [Implementation sequence](implementation.md) |
-| Dated evidence and continuation state | [Codex handoff](handoff-2026-12-11.md) |
+| Dated evidence and continuation state | [Design handoff](handoff-2026-12-11.md), [development handoff](development-handoff-2026-12-11.md) |
+| Toolkit operation and existing Pi 5 rehearsal | [Operator runbook](operator.md), [Native ARM64 procedure](native-arm64.md) |
+| Storage, transfer and restore coverage | [Backup impact](backup-impact.md) |
 
 ## Target and ownership
 
 The supplied baseline is Home Assistant Container Core 2026.10.2 and Music Assistant Server 2.10.7 on a Raspberry Pi 5 with 4 GB RAM, 256 GB NVMe, Raspberry Pi OS Debian 13 Trixie ARM64 with 16 KiB pages, Docker 29.9.3 and Compose 5.7.1. The two containers use host networking and unless-stopped. Home Assistant uses a bind-mounted configuration directory at `/config`. Both current tag references are mutable. The last reported capacity was approximately 201 GB free, 1 GiB available RAM and 1.1 GiB swap in use. Treat this as planning input and measure afresh in an approved preflight. No production facts were checked live.
 
-Move Core directly to 2026.12.2 only after the direct rehearsal passes. Keep HA-MCP 9.2.0 during Core qualification and initial acceptance. Retain Music Assistant Server 2.10.7 and existing Calendar and Whitewater deployments. Chores remains part of the dashboard acceptance scope. Preserve the six views in one integrated dashboard and the separate Music Development dashboard. Existing sessions, the custom card inventory, shared theme, adaptive dock, iframe behavior, Chromium kiosk and external viewer paths are release gates.
+Move Core directly to 2026.12.2 only after the direct rehearsal passes. Keep HA-MCP 9.2.0 during Core qualification and initial acceptance. Retain Music Assistant Server 2.10.7 and existing Calendar and Whitewater deployments. Chores remains part of the dashboard acceptance scope. Preserve the six views in one integrated dashboard and the separate Music Development dashboard. Existing sessions, the custom card inventory, shared theme, adaptive dock, iframe behavior, Chromium kiosk and External Viewer r05 behavior are release gates. External Viewer opens an approved URL in a separate guest Chromium window. Closing it returns to the intact kiosk session. Calendar’s loopback-only backend and iframe remain local to the kiosk. Existing iOS Companion and remote iframe unavailability is a baseline limitation.
 
 ## Recovery pairs
 
@@ -32,6 +34,6 @@ A failed Core cutover selects A. A failed MCP cutover selects B. Checkpoints rem
 
 ## Execution boundaries
 
-Artifact acquisition uses public sources from a clean workspace. Baseline and candidate run on fresh clones in an isolated ARM64 environment with a synthetic UI client and peers. Future private operator evidence may include controlled local inspection of their own configuration and encrypted recovery evidence after approval, outside this repository. Production verification requires a separate authorization and window. No live configuration or production backups were acquired during WD-00.
+Artifact acquisition uses public sources from a clean workspace. Baseline and candidate run one at a time on the existing Pi 5 under a separately authorized isolation and resource plan, using fresh synthetic state and clients. Spare hardware is optional. Future private operator evidence may include controlled local inspection of their own configuration and encrypted recovery evidence after approval, outside this repository. Production verification requires a separate authorization and window. No live configuration or production backups were acquired during WD-00.
 
 Design acceptance requires a demonstrated offline rollback with measured recovery time before a cutover is proposed. Independent review should decide whether a short Core-only window is viable on measured hardware and whether any compatibility gap requires a separate change. The existing encrypted backup scheme and the cold copy are complementary recovery paths.

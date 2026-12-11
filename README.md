@@ -2,4 +2,6 @@
 
 Designs and recovery procedures for Home Assistant, kiosk integration, and Raspberry Pi infrastructure.
 
-[WD-00 Home Assistant Core upgrade and recovery design](docs/wd-00/architecture.md)
+- [WD-00 architecture and upgrade design](docs/wd-00/architecture.md)
+- [WD-00 toolkit operator runbook](docs/wd-00/operator.md)
+- [Native ARM64 qualification](docs/wd-00/native-arm64.md)

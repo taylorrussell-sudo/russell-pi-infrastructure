@@ -1,0 +1,27 @@
+{
+  "run": "synthetic-a-b",
+  "from": {
+    "role": "A",
+    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "image": "sha256:e993d746d4b722f844d8791caa28c4bce66507c87dcc11b4d3fa13e61c05ade0",
+    "config": "/srv/example/baseline-config",
+    "uid": 0,
+    "gid": 0
+  },
+  "to": {
+    "role": "B",
+    "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "image": "sha256:ed6d4eeea3c146fba1bbd7fc9659b0ff9f03ac63f2ecc934aac9d231fc20a5e7",
+    "uid": 0,
+    "gid": 0
+  },
+  "recovery_image": "sha256:e993d746d4b722f844d8791caa28c4bce66507c87dcc11b4d3fa13e61c05ade0",
+  "writable_layer": "clean",
+  "reviewed_diff": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "uids": [0],
+  "required": [".storage/fixture_taskmate", ".storage/lovelace", "www/fixture.js"],
+  "recorder": "home-assistant_v2.db",
+  "stop_grace": 30,
+  "window_seconds": 1800,
+  "reserve_seconds": 600
+}
