@@ -4,7 +4,7 @@ The existing Docker daemon remains Core’s startup owner. WD-00 uses the canoni
 
 ## 1. Read-only installed-host qualification
 
-Resolve the existing service, timer, flock, private config and repository environment locally. Keep one root-owned mode-0700 control root on the same filesystem as the canonical config. The preflight does not acquire either write lock, run a backup, write a plan or change Docker/systemd. Restic listing is optional and uses no cache or repository lock. [Restic subtree selection](https://restic.readthedocs.io/en/stable/050_restore.html) Operate as the authorized account that can read Docker and the Core mount namespace.
+Resolve the existing service, timer, flock, private config and repository environment locally. Keep one root-owned mode-0700 control root on the same filesystem as the canonical config. The preflight does not acquire either write lock, run a backup, write a plan or change Docker/systemd. Restic listing is optional. Selector lookups use the existing private Restic cache and skip only the repository lock, so they do not create lock objects. Encrypted restores use normal repository locking. Operate as the authorized account that can read Docker and the Core mount namespace. [Restic subtree selection](https://restic.readthedocs.io/en/stable/050_restore.html)
 
 ```bash
 wd_checkout=/srv/example/wd00-checkout
@@ -19,6 +19,17 @@ wd_source="$wd_checkout/tools/wd00/wd00.py"
 ```
 
 The matrix returns 0 for all PASS, 1 for any FAIL and 2 for BLOCKED checks only. An optional `--token-file` points to an existing owner-only authorized credential for a read-only loopback readiness probe. Stage the public index, ARM64 manifest and image config under `$wd_metadata/oci/<version>/` as `index.json`, `manifest.json` and `config.json`. Verify both versions with `verify-oci` and use the [immutable pins](recovery.md#immutable-artifacts). A snapshot listing proves its archive path layout. Restoration is a separate authorized check.
+
+### Rerun only the encrypted HA archive selector
+
+From the updated workspace, use the same existing private Restic/Rclone environment as the failed check. Set `wd_ha_snapshot_id` locally to the full known HA snapshot ID.
+
+```bash
+python3 tools/wd00/wd00.py qualify-snapshot --snapshot "$wd_ha_snapshot_id" \
+  --snapshot-op-timeout 180 --snapshot-budget 240
+```
+
+Omit `--snapshot` to qualify the newest snapshot tagged `home-assistant`. The command checks only the archive selector, requires no Docker connection, and reports progress and elapsed time. If setting `RESTIC_CACHE_DIR`, use an existing private directory owned by the invoking account. Keep it outside Git and the daily backup scope. A concurrently removed snapshot, failed query or tied newest snapshot fails the check.
 
 The owner gate expects 1000:1000 for the Compose/config root by default. WD-00 preserves Compose mode 0664, ownership and xattrs when the deployment account and root are the only writers, including group membership and ancestor permissions. It rejects an unexpected owner, ACL, extra group writer, link or path. If inspection identifies a wider group, review removing group-write on that specific trusted file or fixing the specific controlling path, retain its original metadata and obtain approval first. Do not change broad permissions.
 
@@ -77,7 +88,7 @@ wd run-backup --confirmed
 wd verify-system --confirmed
 ```
 
-The accepted System proof must include the committed journal before the next release. The HA selector matches archive entries `/home-assistant/config/configuration.yaml`, `/home-assistant/config/home-assistant_v2.db` and `/home-assistant/docker/compose.yaml` within the guarded run interval. Restic snapshot metadata `paths` can describe randomly named source staging. The restore uses the exact full snapshot ID and `SNAPSHOT:/home-assistant`, which puts `config/` and `docker/` directly under the new private target. Acceptance checks the actual archived Compose bytes, release state, recorder integrity and history progress. If more than one snapshot has that archive shape in the interval, investigate the private existing job report and pass the exact full ID to `accept`. Do not select by a temporary staging pathname or `latest`.
+The accepted System proof must include the committed journal before the next release. The HA selector filters by the `home-assistant` tag and guarded job interval before checking archive entries `/home-assistant/config/configuration.yaml`, `/home-assistant/config/home-assistant_v2.db` and `/home-assistant/docker/compose.yaml`. Restic snapshot metadata `paths` can describe randomly named source staging. The restore uses the exact full snapshot ID and `SNAPSHOT:/home-assistant`, which puts `config/` and `docker/` directly under the new private target. Acceptance checks the actual archived Compose bytes, release state, recorder integrity and history progress. If multiple tagged snapshots are in the guarded interval, investigate the private job report and pass the exact full ID to `accept`. For System, use the `raspberry-pi-system` snapshot and `verify-system --snapshot FULL_ID` to resolve an ambiguity. Do not select by a temporary staging pathname or `latest`.
 
 ## 5. Approved rollback or interrupted operation
 
@@ -95,3 +106,11 @@ For independent recovery, restore the exact dedicated state and image snapshots 
 ## 6. Separate HA-MCP upgrade
 
 After B is accepted and its System restore verified, repeat the sequence as `wd plan example-b-c --to C --mcp-tree "$wd_pinned_mcp95_tree" … --confirmed` with a pinned 9.5.0 package and qualified dependencies. Set the rollback reference to the accepted B runtime. Exercise the separately reviewed OAuth assets and isolated proxy routes with Funnel off. A failed C returns to B and preserves the independently managed services.
+
+## Repository timing and rollback reserve
+
+The supplied cloud diagnosis found 283 snapshots. The old metadata listing took 51.6 seconds. Full listings on recent snapshots took 56.8–74.4 seconds or hit the 120-second timeout, and the successful recent listings lacked the required HA paths. A single old metadata pass plus one full listing therefore took about 108–126 seconds when the listing completed, or about 172 seconds at the timeout. Multiple full listings could take substantially longer. Those observations do not measure the new targeted lookup or an encrypted restore.
+
+The default budgets for discovery are 180 seconds per Restic call and 240 seconds total. `qualify-snapshot`, `accept` and `verify-system` accept `--snapshot-op-timeout` and `--snapshot-budget`. The latter two also accept `--restore-timeout`, defaulting to 1800 seconds. Acceptance is still capped by its earlier maintenance decision deadline. A limit is a ceiling and does not establish that any step fits.
+
+Before authorizing a cutover, measure the corrected selector with the exact ID and the automatic category path using the real backend and the intended cache. Record cold and reused-cache results. Under the approved rehearsal scope, record sealed checkpoint transfer and restore verification, candidate startup and blocking checks, the **full four-category job**, then discovery, encrypted HA restore and recorder integrity checks. The backup and restore operations report elapsed time. Measure System restore separately after the decision. Include enough headroom for observed cloud variance and the independently rehearsed rollback. With a 30-minute window and a 10-minute rollback reserve, all blocking work must fit within 20 minutes. The existing job’s 30-minute service timeout alone is longer than that decision window. Successful selector qualification cannot establish cutover viability. If the measured work does not fit, keep the gates and review the window before authorizing maintenance.

@@ -14,12 +14,13 @@ from artifacts import disjoint, need, Refuse
 
 
 class Host:
-    def __init__(self, endpoint):
-        path = Path(endpoint)
-        need(path.is_absolute() and stat.S_ISSOCK(path.stat().st_mode),
-             "Docker endpoint must be an existing local Unix socket.")
-        self.socket = str(path)
-        self.endpoint = f"--host=unix://{path}"
+    def __init__(self, endpoint=None):
+        if endpoint is not None:
+            path = Path(endpoint)
+            need(path.is_absolute() and stat.S_ISSOCK(path.stat().st_mode),
+                 "Docker endpoint must be an existing local Unix socket.")
+            self.socket = str(path)
+            self.endpoint = f"--host=unix://{path}"
         self.deadline = None
         self.environment = os.environ.copy()
         for name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"):
@@ -36,8 +37,10 @@ class Host:
         try:
             return subprocess.run(command, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                   env=self.environment, timeout=timeout).stdout
+        except subprocess.TimeoutExpired:
+            raise Refuse(f"{executable} timed out at its {timeout:.1f}s limit.") from None
         except (OSError, subprocess.SubprocessError):
-            raise Refuse(f"{executable} command failed or timed out. Inspect private operator evidence.") from None
+            raise Refuse(f"{executable} command failed. Inspect private operator evidence.") from None
 
     def container(self, container_id):
         rows = json.loads(self.run("docker", "container", "inspect", container_id, timeout=15))
@@ -127,15 +130,21 @@ class Host:
         return json.loads(self.compose_run(args, path, "config", "--no-interpolate",
                           "--no-env-resolution", "--no-path-resolution", "--format", "json"))
 
-    def snapshots(self):
-        return json.loads(self.run("restic", "--no-lock", "--no-cache", "snapshots", "--json", timeout=60))
+    def snapshots(self, category, *, latest, timeout):
+        args = ("--latest", "2", "--group-by", "") if latest else ()
+        return json.loads(self.run("restic", "--no-lock", "snapshots", "--json", "--tag",
+                                   category, *args, timeout=timeout))
 
-    def archive_paths(self, identifier):
-        data = self.run("restic", "--no-lock", "--no-cache", "ls", "--json", identifier, timeout=120)
-        return {item["path"] for item in map(json.loads, data.splitlines()) if item.get("type") == "file"}
+    def archive_paths(self, identifier, required, *, timeout):
+        data = self.run("restic", "--no-lock", "ls", "--json", identifier, *sorted(required),
+                        timeout=timeout)
+        records = iter(map(json.loads, data.splitlines()))
+        need(next(records, {}).get("id") == identifier, "Restic listed a different snapshot identity.")
+        return {item["path"] for item in records if item.get("type") == "file"
+                and item["path"] in required}
 
-    def snapshot(self, identifier):
-        return json.loads(self.run("restic", "--no-lock", "--no-cache", "cat", "snapshot", identifier, timeout=60))
+    def snapshot(self, identifier, *, timeout):
+        return json.loads(self.run("restic", "--no-lock", "cat", "snapshot", identifier, timeout=timeout))
 
     def readiness(self, url, token_file, version):
         parsed = urlsplit(url)
@@ -190,7 +199,7 @@ class Host:
     def load(self, archive):
         self.run("docker", "image", "load", "--platform=linux/arm64", "-i", archive, timeout=1800)
 
-    def restore(self, snapshot, source, destination):
+    def restore(self, snapshot, source, destination, *, timeout=1800):
         # Restore the complete dedicated subtree without unrelated ancestor metadata.
-        self.run("restic", "restore", f"{snapshot}:{source}", "--target", destination, "--verify", timeout=1800)
+        self.run("restic", "restore", f"{snapshot}:{source}", "--target", destination, "--verify", timeout=timeout)
         return destination

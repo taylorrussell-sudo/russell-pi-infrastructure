@@ -9,6 +9,7 @@ import re
 import sqlite3
 import sys
 import tarfile
+import time
 
 sys.dont_write_bytecode = True
 
@@ -18,8 +19,27 @@ from host import Host
 from deployment import Deployment, shared_lock
 from qualification import enroll, generate, guard_baseline, owner, qualify
 from system_recovery import verify_program, verify_system
+from snapshots import DEFAULT_BUDGET, DEFAULT_TIMEOUT, discover
 from images import import_archive
 from transaction import Transaction, locked, verify_bundle
+
+
+def restore_seconds(value):
+    seconds = int(value)
+    if not 1 <= seconds <= 1800:
+        raise argparse.ArgumentTypeError("use 1 to 1800 seconds")
+    return seconds
+
+
+def discovery_flags(command):
+    command.add_argument("--snapshot-op-timeout", type=int, default=DEFAULT_TIMEOUT,
+                         metavar="SECONDS", help="Restic metadata or path lookup timeout")
+    command.add_argument("--snapshot-budget", type=int, default=DEFAULT_BUDGET,
+                         metavar="SECONDS", help="Total metadata and archive-path discovery budget")
+
+
+def discovery_options(args):
+    return {"timeout": args.snapshot_op_timeout, "budget": args.snapshot_budget, "progress": progress}
 
 
 def parser():
@@ -56,6 +76,9 @@ def parser():
             start.add_argument("--confirmed", action="store_true")
     guard = sub.add_parser("guard")
     guard.add_argument("kind", choices=("backup",))
+    selector = sub.add_parser("qualify-snapshot", help="Run only the encrypted HA archive selector check")
+    selector.add_argument("--snapshot", help="Exact full HA Restic snapshot ID")
+    discovery_flags(selector)
     for name in ("qualify", "enroll"):
         site = sub.add_parser(name)
         site.add_argument("--owner", type=owner, default=[1000, 1000])
@@ -71,6 +94,7 @@ def parser():
             site.add_argument("--confirmed", action="store_true")
         else:
             site.add_argument("--snapshots", action="store_true")
+            discovery_flags(site)
             site.add_argument("--token-file", type=Path)
     plan = sub.add_parser("plan")
     plan.add_argument("run")
@@ -86,10 +110,16 @@ def parser():
     plan.add_argument("--window", type=int, required=True)
     plan.add_argument("--reserve", type=int, required=True)
     plan.add_argument("--confirmed", action="store_true")
-    for name in ("run-backup", "verify-system"):
-        sub.add_parser(name).add_argument("--confirmed", action="store_true")
+    sub.add_parser("run-backup").add_argument("--confirmed", action="store_true")
+    system = sub.add_parser("verify-system")
+    system.add_argument("--confirmed", action="store_true")
+    system.add_argument("--snapshot", help="Exact full System Restic snapshot ID")
+    discovery_flags(system)
+    system.add_argument("--restore-timeout", type=restore_seconds, default=1800, metavar="SECONDS")
     accept = sub.add_parser("accept")
     accept.add_argument("snapshot", nargs="?")
+    discovery_flags(accept)
+    accept.add_argument("--restore-timeout", type=restore_seconds, default=1800, metavar="SECONDS")
     accept.add_argument("--token-file", type=Path, required=True)
     accept.add_argument("--migration-file", type=Path, required=True)
     accept.add_argument("--confirmed", action="store_true")
@@ -168,6 +198,15 @@ def promote(transaction):
 
 def main(args):
     name = args.command
+    if name == "qualify-snapshot":
+        started = time.monotonic()
+        try:
+            discover(Host(), snapshot=args.snapshot, **discovery_options(args))
+        except Refuse as exc:
+            print(f"FAIL    encrypted HA archive selector ({time.monotonic() - started:.1f}s). {exc}", file=sys.stderr)
+            raise SystemExit(1) from None
+        print(f"PASS    encrypted HA archive selector ({time.monotonic() - started:.1f}s)")
+        return None
     if name == "verify-oci":
         return verify_oci(args.metadata, args.version)
     if name == "tree-hash":
@@ -219,7 +258,7 @@ def main(args):
         root = args.root
         site_file = root / "site.json"
         site = json_file(private_file(site_file)) if site_file.exists() else None
-        rows = qualify(host, root, args, site)
+        rows = qualify(host, root, args, site, discovery=discovery_options(args))
         for check, outcome in rows.items():
             print(f"{outcome:7} {check}")
         if "FAIL" in rows.values():
@@ -234,8 +273,10 @@ def main(args):
         enrollment = json_file(private_file(root / "enrollment.json"))
         deployment = Deployment(root, host, {"from": {"config": enrollment["config"]}, "deployment": site})
         deployment.check_units()
+        progress("Run the existing consolidated backup job")
+        started = time.monotonic()
         host.run("systemctl", "start", site["backup_unit"], timeout=1900)
-        return {"backup": "completed"}
+        return {"backup": "completed", "elapsed_seconds": round(time.monotonic() - started, 1)}
     with locked(root):
         if name == "enroll":
             return enroll(root, host, args)
@@ -243,7 +284,8 @@ def main(args):
         program = verify_program(root / "program")
         need(Path(__file__).resolve() == root / "program/wd00.py", "Use the enrolled WD-00 program.")
         if name == "verify-system":
-            return verify_system(root, host, site, json_file(private_file(root / "backup-receipt.json")))
+            return verify_system(root, host, site, json_file(private_file(root / "backup-receipt.json")),
+                                 snapshot=args.snapshot, restore_timeout=args.restore_timeout, **discovery_options(args))
         t = Transaction(root, host)
         if name == "guard":
             if t.state:
@@ -272,7 +314,8 @@ def main(args):
                 if name == "promote":
                     return promote(t)
                 if name == "accept":
-                    t.accept(args.snapshot, private_file(args.token_file), private_file(args.migration_file))
+                    t.accept(args.snapshot, private_file(args.token_file), private_file(args.migration_file),
+                             restore_timeout=args.restore_timeout, **discovery_options(args))
                 elif name in ("verify-image", "verify-state"):
                     getattr(t, name.replace("-", "_"))(args.snapshot)
                 else:

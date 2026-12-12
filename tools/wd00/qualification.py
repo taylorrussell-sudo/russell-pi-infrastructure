@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import time
 
 from artifacts import (ROLES, absolute_dir, atomic_bytes, atomic_json, hash_file, json_file,
                        need, private_file, Refuse)
@@ -69,7 +70,7 @@ def site_from(host, args, observed):
             "readiness": "http://127.0.0.1:8123/api/config"}
 
 
-def qualify(host, root, args, installed):
+def qualify(host, root, args, installed, *, discovery=None):
     report = {}
 
     def check(name, fn, *, blocked=False):
@@ -136,7 +137,16 @@ def qualify(host, root, args, installed):
     else:
         report[backup_row] = "BLOCKED"
     if args.snapshots:
-        check("encrypted HA archive selector", lambda: discover(host))
+        options = discovery or {}
+        started = time.monotonic()
+        try:
+            discover(host, **options)
+        except Refuse as exc:
+            if options.get("progress"):
+                options["progress"](f"Archive selector failed after {time.monotonic() - started:.1f}s. {exc}")
+            report["encrypted HA archive selector"] = "FAIL"
+        else:
+            report["encrypted HA archive selector"] = "PASS"
     else:
         report["encrypted HA archive selector"] = "BLOCKED"
     if installed and (root / "system-proof.json").is_file():

@@ -5,6 +5,7 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -64,12 +65,20 @@ class UtilitySmoke(unittest.TestCase):
             started = time.time()
             for category in (ha.name, system.name, "music-assistant", "russell-calendar"):
                 (stage / category).mkdir(exist_ok=True)
-                subprocess.run(["restic", "backup", category], cwd=stage, env=host.environment,
+                subprocess.run(["restic", "backup", "--tag", category, category], cwd=stage, env=host.environment,
                                capture_output=True, check=True)
             receipt = {"started": started, "ended": time.time(), "system": digest}
             snapshot = discover(host, receipt)
-            self.assertTrue(HA_FILES.issubset(host.archive_paths(snapshot)))
-            self.assertNotIn("/home-assistant/config", host.snapshot(snapshot)["paths"])
+            self.assertTrue(HA_FILES.issubset(host.archive_paths(snapshot, HA_FILES, timeout=30)))
+            self.assertNotIn("/home-assistant/config", host.snapshot(snapshot, timeout=30)["paths"])
+            self.assertEqual(discover(host), snapshot)
+            self.assertEqual(discover(host, snapshot=snapshot), snapshot)
+            cli = Path(__file__).resolve().parents[1] / "tools/wd00/wd00.py"
+            result = subprocess.run([sys.executable, str(cli), "--socket", str(root / "missing.sock"),
+                                     "qualify-snapshot", "--snapshot", snapshot], env=host.environment,
+                                    capture_output=True, text=True, check=True)
+            self.assertIn("PASS    encrypted HA archive selector", result.stdout)
+            self.assertNotIn(snapshot, result.stderr)
             restore = root / "archive-restore"
             restore.mkdir()
             host.restore(snapshot, Path("/home-assistant"), restore)

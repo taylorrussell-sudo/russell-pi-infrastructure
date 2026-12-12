@@ -5,10 +5,11 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 
 from artifacts import atomic_bytes, atomic_json, hash_file, json_file, need, private_file, tree_hash
 from deployment import exchange
-from snapshots import discover, recent, system_path
+from snapshots import SYSTEM, discover, system_path
 
 MAX_CONTROL_BYTES = 2 * 1024 * 1024
 
@@ -110,13 +111,16 @@ def export_system(root, host, site):
     return digest
 
 
-def verify_system(root, host, site, receipt):
+def verify_system(root, host, site, receipt, *, snapshot=None, restore_timeout=1800, **options):
     archive = system_path(site["system_archive"])
-    source = discover(host, receipt, required={str(archive / "manifest.json"),
-                                              str(archive / "program/wd00.py")})
-    need(recent(host.snapshot(source), receipt), "System snapshot is outside the guarded job interval.")
+    source = discover(host, receipt, category=SYSTEM, snapshot=snapshot,
+                      required={str(archive / "manifest.json"), str(archive / "program/wd00.py")}, **options)
+    progress = options.get("progress")
+    began = time.monotonic()
+    if progress:
+        progress("Restore and verify the bounded encrypted System subtree")
     with tempfile.TemporaryDirectory(dir=root, prefix=".system-restore-") as temporary:
-        restored = host.restore(source, archive, Path(temporary))
+        restored = host.restore(source, archive, Path(temporary), timeout=restore_timeout)
         need(tree_hash(restored) == receipt["system"],
              "System archive does not restore the exact bounded WD-00 control payload.")
         data = verify_program(restored / "program")
@@ -126,4 +130,6 @@ def verify_system(root, host, site, receipt):
     atomic_json(root / "system-proof.json", {"snapshot": source, "system": receipt["system"],
                                             "revision": data["revision"], "site": site_hash,
                                             "transaction": [state.get("plan", {}).get("run"), state.get("phase")]})
+    if progress:
+        progress(f"System restore and content verification completed in {time.monotonic() - began:.1f}s")
     return {"snapshot": source, "revision": data["revision"]}

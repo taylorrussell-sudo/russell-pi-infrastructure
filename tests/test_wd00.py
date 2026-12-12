@@ -218,13 +218,14 @@ class FakeHost:
         self.snapshot_files[LIVE_SNAPSHOT] = dest
         self.snapshot_time = datetime.now(timezone.utc).isoformat()
 
-    def snapshot(self, _id):
-        return {"time": self.snapshot_time, "paths": ["/tmp/example-random-staging/abcd"]}
+    def snapshot(self, _id, *, timeout):
+        return {"time": self.snapshot_time, "paths": ["/tmp/example-random-staging/abcd"], "tags": ["home-assistant"]}
 
-    def snapshots(self):
-        return [{"id": LIVE_SNAPSHOT, **self.snapshot(LIVE_SNAPSHOT)}]
+    def snapshots(self, category, *, latest, timeout):
+        assert category == "home-assistant"
+        return [{"id": LIVE_SNAPSHOT, **self.snapshot(LIVE_SNAPSHOT, timeout=timeout)}]
 
-    def archive_paths(self, _id):
+    def archive_paths(self, _id, required, *, timeout):
         from snapshots import HA_FILES
 
         return HA_FILES
@@ -249,7 +250,7 @@ class FakeHost:
         self.snapshot_files[snapshot] = path
         return snapshot
 
-    def restore(self, snapshot, _source, target):
+    def restore(self, snapshot, _source, target, *, timeout=1800):
         return shutil.copytree(self.snapshot_files[snapshot], target, symlinks=True, dirs_exist_ok=True)
 
 
@@ -553,7 +554,7 @@ class Workflow(unittest.TestCase):
         args = SimpleNamespace(command="run-backup", root=self.root, socket=self.host.socket, confirmed=True)
         with patch("wd00.Host", return_value=self.host), patch("wd00.locked") as journal, \
              patch("wd00.shared_lock") as shared, patch.object(self.host, "run") as run:
-            self.assertEqual(main(args), {"backup": "completed"})
+            self.assertEqual(main(args)["backup"], "completed")
         journal.assert_not_called()
         shared.assert_not_called()
         run.assert_called_once_with("systemctl", "start", "example-backup.service", timeout=1900)
@@ -640,7 +641,7 @@ class Workflow(unittest.TestCase):
         t.guard()
         real_time = self.host.snapshot_time
         self.host.snapshot_time = datetime(2000, 1, 1, tzinfo=timezone.utc).isoformat()
-        with self.assertRaisesRegex(Refuse, "Snapshot does not belong"):
+        with self.assertRaisesRegex(Refuse, "outside the guarded backup interval"):
             t.accept(LIVE_SNAPSHOT, *self.evidence())
         self.host.snapshot_time = real_time
         (self.host.snapshot_files[LIVE_SNAPSHOT] / "config/www").rename(self.base / "lost-www")
@@ -796,7 +797,7 @@ class Artifacts(unittest.TestCase):
         host.environment, host.deadline = {}, None
         with patch("subprocess.run", side_effect=subprocess.CalledProcessError(
                 1, ["restic", "synthetic-token"], output=b"synthetic-stdout", stderr=b"synthetic-error")):
-            with self.assertRaisesRegex(Refuse, "^restic command failed or timed out"):
+            with self.assertRaisesRegex(Refuse, "^restic command failed"):
                 host.run("restic", "synthetic-token")
 
     def test_authenticated_readiness_requires_normal_expected_release(self):

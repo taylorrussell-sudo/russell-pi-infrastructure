@@ -14,7 +14,7 @@ from artifacts import (HEX, ROLES, absolute_dir, atomic_bytes, atomic_json, disj
                        json_file, mount_paths, need, private_dir, private_file, relative, sqlite_check,
                        tree_hash, Refuse)
 from deployment import Deployment, exchange
-from snapshots import discover, recent
+from snapshots import discover
 from images import import_archive, is_digest, pin, verify_archive, verify_local
 
 
@@ -279,9 +279,9 @@ class Transaction:
             os.rename(scratch, target)
             self.host.run("sync", "-f", self.run, timeout=120)
 
-    def restore(self, snapshot, source, destination):
+    def restore(self, snapshot, source, destination, *, timeout=1800):
         need(re.fullmatch(HEX, snapshot), "Use the full Restic snapshot ID.")
-        restored = self.host.restore(snapshot, source, destination)
+        restored = self.host.restore(snapshot, source, destination, timeout=timeout)
         return absolute_dir(restored)
 
     def verify_image(self, snapshot):
@@ -522,26 +522,29 @@ class Transaction:
         atomic_json(self.root / "backup-receipt.json", backup)
         self.write(backup=backup)
 
-    def check_backup(self, snapshot, container, selection):
+    def check_backup(self, snapshot, container, selection, *, restore_timeout=1800, **options):
         receipt = self.state.get("backup")
         need(receipt and receipt["id"] == container["Id"] and receipt["inode"] == selection["inode"]
              and receipt["started"] >= self.state["started_at"],
              "Run the existing guarded backup job against the active candidate first.")
-        if snapshot is None:
-            snapshot = discover(self.host, receipt)
-        need(re.fullmatch(HEX, snapshot) and recent(self.host.snapshot(snapshot), receipt),
-             "Snapshot does not belong to the guarded candidate backup interval.")
+        snapshot = discover(self.host, receipt, snapshot=snapshot, **options)
+        progress = options.get("progress")
+        began = time.monotonic()
+        if progress:
+            progress("Restore the exact encrypted HA subtree and verify Compose and recorder data")
         with tempfile.TemporaryDirectory(dir=self.run, prefix=".coverage-") as directory:
-            restored = self.restore(snapshot, Path("/home-assistant"), Path(directory))
+            restored = self.restore(snapshot, Path("/home-assistant"), Path(directory), timeout=restore_timeout)
             need(hash_file(restored / "docker/compose.yaml") == selection["file"],
                  "The encrypted backup lacks the exact canonical Compose bytes.")
             config = restored / "config"
             verify_config(config, selection["role"], self.plan["required"])
             schema, _ = sqlite_check(config, self.plan["recorder"], full=True,
                                      watermark=self.state["watermark"])
+        if progress:
+            progress(f"HA restore and content verification completed in {time.monotonic() - began:.1f}s")
         return snapshot, schema
 
-    def accept(self, snapshot, token_file, migration_file):
+    def accept(self, snapshot, token_file, migration_file, **options):
         self.phase("candidate", "committing")
         self.deployment.check_units()
         pending = self.state["selections"]["candidate"]
@@ -558,7 +561,7 @@ class Transaction:
                  and evidence.get("container") == container["Id"]
                  and all(isinstance(evidence.get(key), str) and evidence[key].strip() for key in checks),
                  "Record explicit migration, recorder, dashboard, MCP and deployment checks for this candidate.")
-            snapshot, schema = self.check_backup(snapshot, container, pending)
+            snapshot, schema = self.check_backup(snapshot, container, pending, **options)
             current = self.check_selected(pending, need_running=True, require_policy="no")
             need(current["Id"] == container["Id"]
                  and current["State"].get("StartedAt") == container["State"].get("StartedAt"),
