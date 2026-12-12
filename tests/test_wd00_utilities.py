@@ -49,8 +49,9 @@ class UtilitySmoke(unittest.TestCase):
                                  "support_sha256": tree_hash(support), "recorder": RECORDER,
                                  "required": [".storage/taskmate", ".storage/lovelace"]})
             host.run("restic", "init")
-            host.run("restic", "backup", bundle, "--tag", "wd00-synthetic")
+            created = host.restic_backup(bundle, "wd00-synthetic")
             snapshot, = json.loads(host.run("restic", "snapshots", "--json", "--tag", "wd00-synthetic"))
+            self.assertEqual(created, snapshot["id"])
             restore = root / "restore"
             restore.mkdir()
             restored = host.restore(snapshot["id"], bundle, restore)

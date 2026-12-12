@@ -49,22 +49,34 @@ def json_file(path):
     return json.loads(path.read_bytes())
 
 
-def atomic_json(path, data):
-    data = json.dumps(data, sort_keys=True).encode() + b"\n"
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def atomic_bytes(path, data, *, mode=0o600, owner=None, xattrs=None):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
         try:
+            if owner is not None:
+                os.fchown(stream.fileno(), *owner)
+            os.fchmod(stream.fileno(), mode)
+            for name, value in (xattrs or {}).items():
+                os.setxattr(stream.fileno(), name, value)
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
             os.replace(temporary, path)
-            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            sync_dir(path.parent)
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def atomic_json(path, data):
+    atomic_bytes(path, json.dumps(data, sort_keys=True).encode() + b"\n")
 
 
 def absolute_dir(value):
@@ -151,7 +163,7 @@ def tree_hash(root, owners=None):
     return digest.hexdigest()
 
 
-def sqlite_check(root, recorder, *, full=False):
+def sqlite_check(root, recorder, *, full=False, watermark=None):
     """Open a scratch copy so SQLite cannot alter the stopped original or its WAL."""
     db = root / relative(recorder)
     sidecar = db.with_name(db.name + "-wal")
@@ -170,7 +182,20 @@ def sqlite_check(root, recorder, *, full=False):
             schema = connection.execute("SELECT max(schema_version) FROM schema_changes").fetchone()[0]
             connection.execute("SELECT 1 FROM states LIMIT 1").fetchone()
             need(isinstance(schema, int) and schema > 0, "Recorder schema is missing.")
-            return schema
+            if watermark is None:
+                return schema
+            latest = connection.execute(
+                "SELECT state_id, last_updated_ts FROM states ORDER BY state_id DESC LIMIT 1"
+            ).fetchone()
+            need(latest is not None and all(item is not None for item in latest),
+                 "Recorder has no qualifying history row.")
+            if watermark:
+                prior = connection.execute(
+                    "SELECT last_updated_ts FROM states WHERE state_id = ?", (watermark[0],)
+                ).fetchone()
+                need(prior == (watermark[1],) and latest[0] > watermark[0] and latest[1] > watermark[1],
+                     "Recorder history or new persisted writes were not demonstrated.")
+            return schema, list(latest)
 
 
 def verify_oci(directory, version, identities=None):
@@ -206,4 +231,4 @@ def verify_oci(directory, version, identities=None):
                  and d["size"] > 0 for d in layers), "Invalid OCI layer descriptors.")
     return {"index": "sha256:" + expected[0], "manifest": "sha256:" + expected[1],
             "image": "sha256:" + expected[2], "compressed_bytes": sum(d["size"] for d in layers),
-            "layers": len(layers)}
+            "layers": len(layers), "diff_ids": diff_ids}

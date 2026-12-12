@@ -8,10 +8,12 @@ import platform
 import re
 import sqlite3
 import sys
+import tarfile
 
 from artifacts import (HEX, OCI, ROLES, absolute_dir, hash_file, json_file, need, private_dir,
                        private_file, sqlite_check, tree_hash, verify_oci, Refuse)
 from host import Host
+from images import import_archive
 from transaction import Transaction, locked, verify_bundle
 
 
@@ -42,13 +44,23 @@ def parser():
     image.add_argument("image_id")
     image.add_argument("sha256")
     image.add_argument("--confirmed", action="store_true")
-    start = sub.add_parser("begin")
-    start.add_argument("plan", type=Path)
+    for name in ("begin", "prepare"):
+        start = sub.add_parser(name)
+        start.add_argument("plan", type=Path)
+        if name == "prepare":
+            start.add_argument("--confirmed", action="store_true")
+    guard = sub.add_parser("guard")
+    guard.add_argument("kind", choices=("launch", "stop", "backup"))
+    accept = sub.add_parser("accept")
+    accept.add_argument("snapshot")
+    accept.add_argument("--token-file", type=Path, required=True)
+    accept.add_argument("--migration-file", type=Path, required=True)
+    accept.add_argument("--confirmed", action="store_true")
     for name in ("verify-image", "verify-state"):
         sub.add_parser(name).add_argument("snapshot")
-    for name in ("status", "archive", "freeze", "seal", "stage", "start", "accept", "rollback"):
+    for name in ("status", "archive", "freeze", "seal", "stage", "start", "promote", "rollback"):
         step = sub.add_parser(name)
-        if name in ("freeze", "seal", "start", "accept", "rollback"):
+        if name in ("freeze", "seal", "start", "promote", "rollback"):
             step.add_argument("--confirmed", action="store_true", help="Operator completed the runbook gate")
     return command
 
@@ -68,6 +80,53 @@ def inventory(host, args):
             "mount_count": len(info["Mounts"]), "writable_layer_entries": count,
             "reviewed_diff": fingerprint, "machine": platform.machine(), "page_bytes": os.sysconf("SC_PAGE_SIZE"),
             "free_bytes": fs.f_bavail * fs.f_frsize, "free_inodes": fs.f_favail, **memory}
+
+
+def progress(action):
+    print(f"WD-00: {action}", file=sys.stderr, flush=True)
+
+
+def prepare(transaction, plan):
+    state = transaction.state
+    if state.get("plan", {}).get("run") != plan["run"]:
+        progress("Validate the canonical service, guarded backup, and approved release pins")
+        transaction.begin(plan)
+    else:
+        transaction.phase("prepared")
+        need(state["plan"] == plan, "Prepared plan differs from the journal.")
+    if "image_snapshot" not in transaction.state:
+        if not (transaction.run / "image").exists():
+            progress("Save and inspect the exact ARM64 recovery image")
+            transaction.archive()
+        progress("Back up and verify the recovery archive with the existing encrypted repository")
+        snapshot = transaction.host.restic_backup(transaction.run / "image", f"wd00-{plan['run']}-image")
+        result = transaction.verify_image(snapshot)
+        progress(f"Verified image archive, {result['archive_bytes']} bytes")
+    return {"phase": "prepared", "image_snapshot": transaction.state["image_snapshot"]}
+
+
+def promote(transaction):
+    transaction.phase("prepared", "freezing", "frozen", "sealed", "verified", "staging",
+                      "staged", "reconciling")
+    if transaction.state["phase"] in ("prepared", "freezing"):
+        progress("Fence the service and scheduled backup, then stop the previous Core")
+        transaction.freeze()
+    if transaction.state["phase"] == "frozen":
+        progress("Seal the coherent configuration and preserve the previous recorder history watermark")
+        transaction.seal()
+    if transaction.state["phase"] == "sealed":
+        transaction.budget()
+        progress("Verify the sealed recovery point through encrypted backup and restore")
+        snapshot = transaction.host.restic_backup(transaction.run / "checkpoint",
+                                                  f"wd00-{transaction.plan['run']}-state")
+        transaction.verify_state(snapshot)
+    if transaction.state["phase"] in ("verified", "staging"):
+        progress("Stage candidate state away from the canonical path")
+        transaction.stage()
+    progress("Exchange the canonical config, publish the Compose definition, and start Core with restart disabled")
+    transaction.start()
+    return {"phase": "candidate", "decision_by": transaction.state["decision_by"],
+            "container": transaction.state["active_id"]}
 
 
 def main(args):
@@ -91,6 +150,8 @@ def main(args):
             state = json_file(private_file(journal))
             result = {"phase": state["phase"], "from": state["plan"]["from"]["role"],
                       "to": state["plan"]["to"]["role"]}
+            if "acceptance" in state:
+                result["acceptance_snapshot"] = state["acceptance"]["snapshot"]
             result.update({k: state[k] for k in ("frozen_at", "decision_by", "seal",
                                                  "image_snapshot", "state_snapshot",
                                                  "image_archive_sha256") if k in state})
@@ -108,15 +169,28 @@ def main(args):
              and info["id"] == args.image_id and info["sha256"] == args.sha256
              and hash_file(archive) == args.sha256 and archive.stat().st_size == info["bytes"],
              "Image archive differs from the expected private receipt.")
-        need(info["id"] not in host.image_ids(), "Use an isolated image store without the expected image.")
-        host.load(archive)
-        need(host.image(info["id"], ROLES[args.role][0]) == info["layers"], "Loaded image layers mismatch.")
-        return {"image": info["id"], "layers": len(info["layers"])}
+        version = ROLES[args.role][0]
+        expected = info["pin"]
+        official = ["sha256:" + value for value in OCI[version]]
+        need(expected["version"] == version and info["id"] in expected["ids"],
+             "Archive receipt differs from the recovery role.")
+        if info["id"] in official:
+            need(set(expected["ids"]) == set(official) and expected["config"] == official[2]
+                 and expected["manifest"] == official[1], "Official archive receipt differs from the OCI pins.")
+        return {"images": import_archive(host, archive, expected, clean=True)}
     root = private_dir(args.root)
     with locked(root):
         t = Transaction(root, host)
         if name == "begin":
             t.begin(json_file(private_file(args.plan)))
+        elif name == "prepare":
+            return prepare(t, json_file(private_file(args.plan)))
+        elif name == "promote":
+            return promote(t)
+        elif name == "guard":
+            t.guard(args.kind)
+        elif name == "accept":
+            t.accept(args.snapshot, private_file(args.token_file), private_file(args.migration_file))
         elif name == "verify-image":
             return t.verify_image(args.snapshot)
         elif name == "verify-state":
@@ -130,12 +204,14 @@ def main(args):
 
 
 if __name__ == "__main__":
-    os.umask(0o077)
+    args = parser().parse_args()
+    if args.command != "guard":
+        os.umask(0o077)
     try:
-        print(json.dumps(main(parser().parse_args()), sort_keys=True))
+        print(json.dumps(main(args), sort_keys=True))
     except Refuse as exc:
         sys.exit(f"WD-00 stopped: {exc}")
-    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error, tarfile.TarError):
         sys.exit("WD-00 stopped: invalid data or local resource failure. Inspect private operator evidence.")
     except KeyboardInterrupt:
         sys.exit("WD-00 interrupted. Check status and follow interrupted-operation recovery.")

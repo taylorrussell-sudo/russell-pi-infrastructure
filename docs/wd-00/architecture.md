@@ -12,7 +12,7 @@ Design dated 2026-12-11 UTC. The reviewed refinements and toolkit are presented 
 | Failure modes, thresholds and stop conditions | [Risk register](risks.md) |
 | Reboot, clients, integrations and HA-MCP | [Acceptance matrix](acceptance.md) |
 | Execution order and review gates | [Implementation sequence](implementation.md) |
-| Dated evidence and continuation state | [Design handoff](handoff-2026-12-11.md), [development handoff](development-handoff-2026-12-11.md) |
+| Dated evidence and continuation state | [Design handoff](handoff-2026-12-11.md), [development handoff](development-handoff-2026-12-11.md), [review corrections](review-handoff-2026-12-12.md) |
 | Toolkit operation and existing Pi 5 rehearsal | [Operator runbook](operator.md), [Native ARM64 procedure](native-arm64.md) |
 | Storage, transfer and restore coverage | [Backup impact](backup-impact.md) |
 
@@ -37,3 +37,9 @@ A failed Core cutover selects A. A failed MCP cutover selects B. Checkpoints rem
 Artifact acquisition uses public sources from a clean workspace. Baseline and candidate run one at a time on the existing Pi 5 under a separately authorized isolation and resource plan, using fresh synthetic state and clients. Spare hardware is optional. Future private operator evidence may include controlled local inspection of their own configuration and encrypted recovery evidence after approval, outside this repository. Production verification requires a separate authorization and window. No live configuration or production backups were acquired during WD-00.
 
 Design acceptance requires a demonstrated offline rollback with measured recovery time before a cutover is proposed. Independent review should decide whether a short Core-only window is viable on measured hardware and whether any compatibility gap requires a separate change. The existing encrypted backup scheme and the cold copy are complementary recovery paths.
+
+## Canonical deployment continuity
+
+The active Core data path, Compose path/project/service and scheduled backup entrypoint remain canonical. During promotion a journaled Linux directory exchange puts qualified candidate data at the canonical path before its first startup. The previous data stays private at the other name. A same-file atomic update publishes the pinned Core selection while preserving the effective definitions of unrelated services. Compose then creates the selected service stopped. A shared, persistent guard fences ordinary starts, stops and the backup job during inconsistent phases and checks the selected process and mount before any permitted backup.
+
+Acceptance requires the actual normal-state authenticated Core API response, config migration evidence, the canonical Compose/unit/inode match and an encrypted restore from the guarded backup job showing recorder integrity, prior history and new writes. The final intent is durable before Docker can auto-restart the candidate. Rollback stops the candidate, reverses path and Compose selection, and recreates the previous exact image with its matching state through the same service and backup architecture.

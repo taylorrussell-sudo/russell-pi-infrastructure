@@ -3,19 +3,18 @@
   "from": {
     "role": "A",
     "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "image": "sha256:e993d746d4b722f844d8791caa28c4bce66507c87dcc11b4d3fa13e61c05ade0",
-    "config": "/srv/example/baseline-config",
+    "image": "sha256:33afb0659d786213264c2211f8d91c5fe87461c56eba6a3a546eb05fc71e89f4",
+    "config": "/srv/example/config",
     "uid": 0,
     "gid": 0
   },
   "to": {
     "role": "B",
-    "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "image": "sha256:ed6d4eeea3c146fba1bbd7fc9659b0ff9f03ac63f2ecc934aac9d231fc20a5e7",
-    "uid": 0,
-    "gid": 0
+    "ref": "local/wd00-core:2026.12.2-arm64"
   },
-  "recovery_image": "sha256:e993d746d4b722f844d8791caa28c4bce66507c87dcc11b4d3fa13e61c05ade0",
+  "recovery_image": "sha256:33afb0659d786213264c2211f8d91c5fe87461c56eba6a3a546eb05fc71e89f4",
+  "rollback_ref": "local/wd00-core:2026.10.2-arm64",
   "writable_layer": "clean",
   "reviewed_diff": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "uids": [0],
@@ -23,5 +22,19 @@
   "recorder": "home-assistant_v2.db",
   "stop_grace": 30,
   "window_seconds": 1800,
-  "reserve_seconds": 600
+  "reserve_seconds": 600,
+  "deployment": {
+    "compose": "/srv/example/compose.yaml",
+    "project": "example",
+    "service": "homeassistant",
+    "launch_unit": "example-core.service",
+    "backup_unit": "example-backup.service",
+    "backup_timer": "example-backup.timer",
+    "backup_argv": ["/usr/local/sbin/example-backup"],
+    "backup_inputs": {
+      "/usr/local/sbin/example-backup": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    "snapshot_config": "/srv/example/config",
+    "readiness": "http://127.0.0.1:8123/api/config"
+  }
 }

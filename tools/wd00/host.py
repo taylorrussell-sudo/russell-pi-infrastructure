@@ -6,6 +6,8 @@ from pathlib import Path
 import stat
 import subprocess
 import time
+from urllib import request, error
+from urllib.parse import urlsplit
 
 from artifacts import disjoint, need, Refuse
 
@@ -15,6 +17,7 @@ class Host:
         path = Path(endpoint)
         need(path.is_absolute() and stat.S_ISSOCK(path.stat().st_mode),
              "Docker endpoint must be an existing local Unix socket.")
+        self.socket = str(path)
         self.endpoint = f"--host=unix://{path}"
         self.deadline = None
         self.environment = os.environ.copy()
@@ -40,25 +43,92 @@ class Host:
         need(len(rows) == 1 and rows[0]["Id"] == container_id, "Container ID mismatch.")
         return rows[0]
 
-    def image(self, image_id, version):
-        rows = json.loads(self.run("docker", "image", "inspect", image_id, timeout=15))
-        need(len(rows) == 1, "Expected one local image.")
-        info = rows[0]
-        need(info["Id"] == image_id and info["Os"] == "linux" and info["Architecture"] == "arm64"
-             and info["Config"]["Labels"]["io.hass.version"] == version and info["RootFS"]["Layers"],
-             "Local image identity, version or platform mismatch.")
-        return info["RootFS"]["Layers"]
+    def image_details(self, reference):
+        common = ("image", "inspect")
+        plain, = json.loads(self.run("docker", *common, reference, timeout=15))
+        selected, = json.loads(self.run("docker", *common, "--platform", "linux/arm64",
+                                        reference, timeout=15))
+        return plain["Id"], selected
 
-    def no_writers(self, dirs, stopped=()):
+    def no_writers(self, dirs, *, allowed=()):
         running = self.run("docker", "container", "ls", "--quiet", "--no-trunc", timeout=15)
         for container_id in running.decode().splitlines():
-            need(container_id not in stopped, "A checkpoint container is running.")
+            if container_id in allowed:
+                continue
             container = self.container(container_id)
             for mount in container["Mounts"]:
                 source = mount.get("Source")
                 if mount["RW"] and source:
                     need(all(disjoint(Path(source).resolve(), path) for path in dirs),
                          "A running container has a conflicting writable mount.")
+
+    def mounted_inode(self, container):
+        pid = container["State"]["Pid"]
+        need(type(pid) is int and pid > 0, "Core has no active mount namespace.")
+        info = Path(f"/proc/{pid}/root/config").stat()
+        return [info.st_dev, info.st_ino]
+
+    def unit_property(self, unit, prop):
+        return self.run("systemctl", "show", "--property", prop, "--value", unit, timeout=10).decode()
+
+    def compose_run(self, args, path, *command):
+        return self.run("docker", *args, "-f", path, *command, timeout=90)
+
+    def compose_model(self, args, path):
+        return json.loads(self.compose_run(args, path, "config", "--format", "json"))
+
+    def compose_hash(self, args, path, service):
+        data = self.compose_run(args, path, "config", "--hash", service).decode().split()
+        need(len(data) == 2 and data[0] == service, "Cannot verify the effective Core service hash.")
+        return data[1]
+
+    def compose_id(self, args, path, service):
+        ids = self.compose_run(args, path, "ps", "--all", "--quiet", "--no-trunc", service).decode().splitlines()
+        need(len(ids) <= 1, "Expected one canonical Compose service container.")
+        return ids[0] if ids else None
+
+    def compose_create(self, args, path, service, *, recreate):
+        options = ["--no-start", "--force-recreate" if recreate else "--no-recreate"]
+        self.compose_run(args, path, "up", "--no-deps", "--no-build", "--pull", "never", *options, service)
+
+    def backup(self, argv):
+        try:
+            self.run(*argv, timeout=1800)
+        except Refuse:
+            raise Refuse("The existing guarded backup command failed or timed out.") from None
+
+    def restic_backup(self, source, tag):
+        rows = self.run("restic", "backup", "--json", "--tag", tag, source, timeout=1800)
+        result, = [row for row in map(json.loads, rows.splitlines()) if row["message_type"] == "summary"]
+        return result["snapshot_id"]
+
+    def snapshot(self, identifier):
+        return json.loads(self.run("restic", "cat", "snapshot", identifier, timeout=60))
+
+    def readiness(self, url, token_file, version):
+        parsed = urlsplit(url)
+        need(parsed.scheme in ("http", "https") and parsed.hostname in ("127.0.0.1", "::1")
+             and parsed.username is None and parsed.path == "/api/config"
+             and not parsed.query and not parsed.fragment, "Readiness requires the local Core API config URL.")
+        token = token_file.read_text().strip()
+        need(bool(token) and not any(c.isspace() for c in token), "Invalid readiness token file.")
+        timeout = min(5, self.deadline - time.monotonic()) if self.deadline is not None else 5
+        need(timeout > 0, "Candidate decision deadline passed. Select rollback.")
+
+        class NoRedirect(request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+
+        opener = request.build_opener(request.ProxyHandler({}), NoRedirect())
+        query = request.Request(url, headers={"Authorization": "Bearer " + token})
+        try:
+            with opener.open(query, timeout=timeout) as response:
+                info = json.loads(response.read(1024 * 1024))
+        except (OSError, ValueError, error.URLError):
+            raise Refuse("Authenticated Core readiness request failed.") from None
+        need(info.get("version") == version and info.get("state") == "RUNNING"
+             and info.get("safe_mode") is False and info.get("recovery_mode") is False,
+             "Core API did not report the expected release in normal RUNNING state.")
 
     def diff(self, container_id):
         rows = self.run("docker", "container", "diff", container_id, timeout=30).splitlines()
