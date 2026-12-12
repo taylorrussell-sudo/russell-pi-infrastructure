@@ -1,0 +1,9 @@
+# WD-00 snapshot selector handoff · 2026-12-12 UTC
+
+This revision follows the installed-host report at `a6f8d08cd5ebdad69c6d4dad7424a77d2eceb458`. The seven passing installed-host checks and two expected blocks were supplied by the operator. This work addresses the failed encrypted HA archive selector.
+
+WD-00 uses the same pattern as the Mountain upgrade utility for tagged metadata, full IDs, bounded lookups and targeted archive paths. Qualification checks the newest HA snapshot or an explicit ID. Guarded HA and System verification select the required category within the job interval or verify an explicit full ID against both conditions. Duplicate candidates stop the automatic selection. Targeted listings verify the returned ID and exact required files. The independent encrypted restore and data checks still run at acceptance. Selector lookups reuse Restic caching and use `--no-lock` for read-only inspection. Restores use standard repository locking.
+
+`python3 -m unittest discover -s tests -v` passed all 42 tests, including a simulated slow 283-snapshot repository and real local Restic with synthetic, tagged archives. The selector-only CLI ran with a missing Docker socket as part of the real local Restic test. See the [selector-only command and window assessment](operator.md#rerun-only-the-encrypted-ha-archive-selector). The supplied Google Drive timings apply to the old metadata and full archive listing paths. New backend latency, complete consolidated backup time and actual encrypted restore verification still need local measurements. Preserve all gates and the rollback reserve when judging window fit.
+
+The updated HEAD and base are recorded in [PR #1](https://github.com/taylorrussell-sudo/russell-pi-infrastructure/pull/1). No production or cloud repository access was performed during this revision.

@@ -1,0 +1,10 @@
+# Repository instructions
+
+- Work on review branches. A design review authorizes design work only. Obtain explicit approval for implementation, production access, deployment, device actuation, rollback execution, or merge as applicable.
+- Treat this repository and branch evidence as public. Use synthetic fixtures and reserved example domains. Keep credentials, tokens, private endpoints, live configuration, household records, backups, image archives, and raw logs or screenshots outside Git. Review staged content, including inline JavaScript and evidence excerpts, before publishing.
+- Preserve authentication, session continuity, network isolation and read-only security controls. Use disposable identities in test environments. Keep public Funnel off during local testing and avoid permanent public exposure. Require explicit approval for security policy changes.
+- Pin deployed and recovered images by verified immutable platform identity. Record the index, platform manifest and configuration digests separately. Inventory persistent mounts and runtime changes. Keep software and compatible state in paired recovery checkpoints.
+- Test restore and rollback from a clean destination. Never start a previous release against upgraded state without demonstrated compatibility. Verify encrypted recovery artifacts by restoring representative data and booting the matched release in isolation.
+- Keep networked artifact acquisition separate from recovered state. Treat restored configuration and frontend content as capable of contacting devices and providers. Use native target hardware, default-deny isolation, and synthetic peers before any production stage.
+- Record dates, sources, versions, environment, results and limitations. Label simulated, statically verified, native ARM64 tested and production verified outcomes separately.
+- Prefer existing utilities and backup mechanisms. Keep Core and HA-MCP changes independently reversible. Schedule separate review for unrelated upgrades, automatic updates, pruning, and retention changes.
