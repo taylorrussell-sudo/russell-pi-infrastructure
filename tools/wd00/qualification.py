@@ -184,7 +184,17 @@ def generate(root, host, site, args):
     for endpoint in (old, new, recovery):
         verify_local(host, endpoint["image"], pin(root, endpoint), identity=endpoint["image"])
     count, fingerprint = host.diff(observed["Id"])
-    need((count == 0 and args.layer == "clean" or args.layer != "clean" and args.diff == fingerprint)
+    capture_path = None
+    if getattr(args, "image_store", "cloud") == "removable" and args.layer == "captured":
+        from runtime_capture import changed, comparable
+
+        capture_path = private_file(args.runtime_capture)
+        capture = json_file(capture_path)
+        need(capture["source"] == observed["Id"] and capture["version"] == ROLES[old["role"]][0]
+             and capture["diff"] == comparable(changed(host, observed["Id"])),
+             "Runtime capture belongs to another source or its review is stale.")
+    need((count == 0 and args.layer == "clean" or args.layer != "clean"
+          and (capture_path is not None or args.diff == fingerprint))
          and (args.layer == "captured") == (recovery_id != old_id),
          "Review the stopped writable layer and provide its exact approved disposition.")
     need(args.run and all(c in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in args.run)
@@ -201,6 +211,14 @@ def generate(root, host, site, args):
             "window_seconds": args.window, "reserve_seconds": args.reserve}
     if "qualified" in recovery:
         plan["recovery_qualified"] = recovery["qualified"]
+    if getattr(args, "image_store", "cloud") == "removable":
+        from removable import read_enrollment
+
+        read_enrollment(root)
+        plan["image_store"] = "removable"
+        need(args.layer != "reviewed-ephemeral", "Use a clean or captured software plan for removable recovery.")
+        if capture_path is not None:
+            plan["runtime_capture"] = hash_file(capture_path)
     baseline = Deployment(root, host, plan)
     rendered = host.source_model(baseline.compose, compose)
     run.mkdir(mode=0o700)
@@ -212,6 +230,8 @@ def generate(root, host, site, args):
     shutil.copytree(root / "oci", support / "oci")
     atomic_json(support / "launch", observed)
     atomic_bytes(support / "proxy", private_file(args.proxy).read_bytes())
+    if "runtime_capture" in plan:
+        atomic_bytes(support / "runtime.json", capture_path.read_bytes())
     for side, ref, restart in (("candidate", new["ref"], "no"), ("final", new["ref"], "unless-stopped"),
                                ("rollback", args.rollback_ref, "unless-stopped")):
         rendered["services"][CORE].update(image=ref, restart=restart, platform="linux/arm64", pull_policy="never")

@@ -1,6 +1,6 @@
 # WD-00 storage-efficient software recovery
 
-Design proposal dated 2026-12-12 UTC. This proposal requires approval before implementation. [Qualification and research](storage-efficient-qualification.md)
+Design proposal dated 2026-12-12 UTC. The owner approved the removable full-image subset for implementation. Compact dependency reconstruction remains deferred. [Removable full-image runbook](removable-recovery.md) · [Qualification and research](storage-efficient-qualification.md)
 
 ## Decision for review
 
