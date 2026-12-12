@@ -16,6 +16,8 @@ from artifacts import (HEX, ROLES, absolute_dir, atomic_bytes, atomic_json, disj
 from deployment import Deployment, exchange
 from snapshots import discover
 from images import import_archive, is_digest, pin, verify_archive, verify_local
+from removable import free_bytes, read_enrollment, repository, require_room
+from runtime_capture import comparable, verify_image_delta, verify_source
 
 
 @contextmanager
@@ -168,6 +170,11 @@ class Transaction:
              and old["uid"] in plan["uids"] and all(type(uid) is int and uid >= 0 for uid in plan["uids"]),
              "Record the canonical configuration owner and allowed numeric UIDs.")
         layer = plan["writable_layer"]
+        store = plan.get("image_store", "cloud")
+        need(store in ("cloud", "removable"), "Unknown image recovery store.")
+        if store == "removable":
+            need(layer in ("clean", "captured") and (layer == "clean" or plan.get("runtime_capture")),
+                 "Removable capture requires clean official software or verified runtime evidence.")
         need(layer in ("clean", "reviewed-ephemeral", "captured")
              and (layer == "captured") == (plan["recovery_image"] != old["image"]),
              "Writable-layer disposition must match the selected recovery image.")
@@ -261,12 +268,72 @@ class Transaction:
                  "Selected restart policy differs from the transaction decision.")
         return container
 
+    def runtime_receipt(self):
+        digest = self.plan.get("runtime_capture")
+        if digest is None:
+            return None
+        path = private_file(self.run / "support" / "runtime.json")
+        need(hash_file(path) == digest, "Runtime capture receipt differs from the plan.")
+        receipt = json_file(path)
+        original = self.state["selections"]["original"]
+        need(receipt["source"] == self.plan["from"]["id"] and receipt["base"] == original["pin"]["config"]
+             and receipt["base_layers"] == original["pin"]["layers"],
+             "Runtime capture is not tied to the exact approved baseline.")
+        return receipt
+
+    def removable_archive(self, key):
+        self.phase("prepared")
+        need(self.plan.get("image_store") == "removable", "This transaction uses the existing cloud image workflow.")
+        record = read_enrollment(self.root)
+        source = private_dir(self.run / "image")
+        info = json_file(private_file(source / "image.json"))
+        archive = private_file(source / "image.tar")
+        expected = self.state["selections"]["rollback"]
+        need(info["id"] == expected["identity"] and info["pin"] == expected["pin"]
+             and info["sha256"] == hash_file(archive) and info["bytes"] == archive.stat().st_size,
+             "Local removable archive differs from the qualified image.")
+        verify_archive(archive, info["pin"])
+        capture = self.runtime_receipt()
+        if capture:
+            verify_image_delta(archive, capture)
+        with repository(self.root, self.host, record, key) as (repo, identifier):
+            snapshot = repo.backup(source, f"wd00-{self.plan['run']}-image", info["bytes"] + 65536)
+            receipt = {"repository": identifier, "uuid": record["uuid"], "serial": record["serial"],
+                       "snapshot": snapshot, "source": str(source), "image": info}
+        self.write(image_media=receipt)
+        return {"phase": "prepared", "removable_snapshot": snapshot, "archive_bytes": info["bytes"]}
+
+    def software_evidence(self):
+        if self.plan.get("image_store") != "removable":
+            need("image_snapshot" in self.state, "Verify the encrypted image archive before freezing.")
+            return {"image_snapshot": self.state["image_snapshot"],
+                    "image_archive_sha256": self.state["image_archive_sha256"]}
+        receipt = self.state.get("image_media") or {}
+        proof = receipt.get("offline") or {}
+        expected = self.state["selections"]["rollback"]
+        need(receipt.get("image", {}).get("pin") == expected["pin"]
+             and receipt["image"]["id"] == expected["identity"]
+             and proof.get("repository") == receipt["repository"] and proof.get("snapshot") == receipt["snapshot"]
+             and proof.get("archive") == receipt["image"]["sha256"]
+             and proof.get("image") in expected["pin"]["ids"]
+             and proof.get("native_pages") == 16384 and proof.get("frontend") is True,
+             "Verify exact removable restore and native offline boot before freezing.")
+        return {"image_media": receipt}
+
     def archive(self):
         self.phase("prepared")
         selection = self.state["selections"]["rollback"]
         image = selection["identity"]
         expected = selection["pin"]
         verify_local(self.host, image, expected, identity=image)
+        capture = self.runtime_receipt()
+        if capture:
+            verify_source(self.host, self.plan["from"]["id"], capture)
+        if self.plan.get("image_store") == "removable":
+            _, details = self.host.image_details(image)
+            size = details["Size"]
+            need(type(size) is int and size > 0, "Docker did not report the expected image size.")
+            require_room(free_bytes(self.run), 2 * size)
         target = self.run / "image"
         need(not target.exists(), "Image archive already exists.")
         with tempfile.TemporaryDirectory(dir=self.run, prefix=".image-") as directory:
@@ -274,6 +341,8 @@ class Transaction:
             archive = scratch / "image.tar"
             self.host.save(image, archive)
             verify_archive(archive, expected)
+            if capture:
+                verify_image_delta(archive, capture)
             atomic_json(scratch / "image.json", {"id": image, "pin": expected,
                         "sha256": hash_file(archive), "bytes": archive.stat().st_size})
             os.rename(scratch, target)
@@ -286,6 +355,7 @@ class Transaction:
 
     def verify_image(self, snapshot):
         self.phase("prepared")
+        need(self.plan.get("image_store") != "removable", "Use removable offline qualification for this plan.")
         source = private_dir(self.run / "image")
         info = json_file(source / "image.json")
         selection = self.state["selections"]["rollback"]
@@ -307,7 +377,16 @@ class Transaction:
 
     def freeze(self):
         self.phase("prepared", "freezing")
-        need("image_snapshot" in self.state, "Verify the encrypted image archive before freezing.")
+        self.software_evidence()
+        if self.plan.get("image_store") == "removable":
+            proof_path = self.root / "system-proof.json"
+            need(proof_path.is_file(), "Verify the removable receipt from encrypted System recovery before freezing.")
+            proof = json_file(private_file(proof_path))
+            need(proof.get("transaction") == [self.plan["run"], "prepared"]
+                 and proof.get("removable") == comparable(self.state["image_media"]),
+                 "Verify the removable receipt from encrypted System recovery before freezing.")
+            recovery = self.state["selections"]["rollback"]
+            verify_local(self.host, recovery["ref"], recovery["pin"], identity=recovery["identity"])
         self.deployment.check_units()
         old = self.check_selected(self.state["selections"]["original"],
                                   need_running=self.state["phase"] == "prepared")
@@ -341,6 +420,8 @@ class Transaction:
         need(fingerprint == self.plan["reviewed_diff"]
              and (self.plan["writable_layer"] != "clean" or changes == 0),
              "Stopped writable-layer diff differs from the reviewed baseline.")
+        if self.plan.get("image_store") == "removable" and self.plan["writable_layer"] == "captured":
+            verify_source(self.host, old["Id"], self.runtime_receipt())
         role = self.plan["from"]["role"]
         target = self.run / "checkpoint"
         support = private_dir(self.run / "support")
@@ -362,8 +443,7 @@ class Transaction:
                     "recorder": self.plan["recorder"], "required": self.plan["required"],
                     "schema": schema, "watermark": watermark,
                     "freeze_started_utc_epoch": self.state["frozen_at"],
-                    "image_snapshot": self.state["image_snapshot"],
-                    "image_archive_sha256": self.state["image_archive_sha256"],
+                    **self.software_evidence(),
                 })
                 os.rename(scratch, target)
                 self.host.run("sync", "-f", self.run, timeout=120)
@@ -371,6 +451,7 @@ class Transaction:
         saved = verify_bundle(target, role=role, expected=expected)
         need(saved["config_sha256"] == original and saved["support_sha256"] == auxiliary
              and saved["image"] == old["Image"] and saved["recovery_image"] == self.plan["recovery_image"]
+             and all(saved.get(key) == value for key, value in self.software_evidence().items())
              and saved["freeze_started_utc_epoch"] == self.state["frozen_at"]
              and tree_hash(self.from_dir, self.plan["uids"]) == original,
              "Stopped state changed or the existing checkpoint belongs to another capture.")
@@ -388,8 +469,8 @@ class Transaction:
         self.write("verified", state_snapshot=snapshot)
         previous = self.plan["from"]["role"]
         atomic_json(self.root / f"receipt-{previous}.json", {
-            key: self.state[key] for key in ("plan", "selections", "seal", "image_snapshot",
-                                              "image_archive_sha256", "state_snapshot")})
+            **{key: self.state[key] for key in ("plan", "selections", "seal", "state_snapshot")},
+            **self.software_evidence()})
 
     def stage(self):
         self.phase("verified", "staging")

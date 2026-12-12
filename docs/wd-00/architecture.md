@@ -15,6 +15,8 @@ Design dated 2026-12-11 UTC. The reviewed refinements and toolkit are presented 
 | Dated evidence and continuation state | [Design handoff](handoff-2026-12-11.md), [development handoff](development-handoff-2026-12-11.md), [review corrections](review-handoff-2026-12-12.md), [production integration](integration-handoff-2026-12-12.md) |
 | Toolkit operation and existing Pi 5 rehearsal | [Operator runbook](operator.md), [Native ARM64 procedure](native-arm64.md) |
 | Storage, transfer and restore coverage | [Backup impact](backup-impact.md) |
+| Removable full-image recovery | [Installation and operating runbook](removable-recovery.md), [implementation handoff](removable-handoff-2026-12-12.md) |
+| Storage-efficient software recovery proposal | [Design](storage-efficient-recovery.md), [qualification and research](storage-efficient-qualification.md) |
 
 ## Target and ownership
 
