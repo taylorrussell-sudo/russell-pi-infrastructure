@@ -7,16 +7,76 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+import time
 
 from test_wd00 import make_config, RECORDER
 from artifacts import atomic_json, hash_file, tree_hash
 from host import Host
 from transaction import verify_bundle
+from snapshots import HA_FILES, discover
+from system_recovery import export_system, verify_system
 
 
 @unittest.skipUnless(shutil.which("restic") and shutil.which("rsync"),
                      "real Restic and rsync are not both available")
 class UtilitySmoke(unittest.TestCase):
+    def test_random_staging_archive_and_bounded_system_restore(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            host = object.__new__(Host)
+            host.deadline = None
+            password = root / "secret"
+            password.write_text(secrets.token_hex(32))
+            host.environment = {key: value for key, value in os.environ.items()
+                                if key in {"PATH", "LD_LIBRARY_PATH"}}
+            host.environment.update(RESTIC_REPOSITORY=str(root / "repo"), RESTIC_PASSWORD_FILE=str(password),
+                                    RESTIC_CACHE_DIR=str(root / "cache"))
+            host.run("restic", "init")
+            program = root / "program"
+            program.mkdir(mode=0o700)
+            tool = program / "wd00.py"
+            tool.write_text("# Exact synthetic program.")
+            tool.chmod(0o700)
+            atomic_json(program / "revision.json", {"revision": "a" * 40,
+                        "files": {"wd00.py": hash_file(tool)}})
+            dropin = root / "backup.conf"
+            dropin.write_text("[Service]\n")
+            dropin.chmod(0o600)
+            site = {"dropin": str(dropin), "system_archive": "/raspberry-pi-system/wd00"}
+            atomic_json(root / "site.json", site)
+            atomic_json(root / "enrollment.json", {"fixture": True})
+            atomic_json(root / "receipt-A.json", {"image_snapshot": "e" * 64})
+            (root / "large-image.tar").write_text("excluded")
+            with patch("deployment.TOOL", tool):
+                digest = export_system(root, host, site)
+            self.assertFalse((root / "system-export/large-image.tar").exists())
+            stage = root / "random-tmp-44bb"
+            stage.mkdir()
+            ha = stage / "home-assistant"
+            ha.mkdir()
+            make_config(ha / "config", "A")
+            (ha / "docker").mkdir()
+            (ha / "docker/compose.yaml").write_text("synthetic")
+            system = stage / "raspberry-pi-system"
+            system.mkdir()
+            shutil.copytree(root / "system-export", system / "wd00")
+            started = time.time()
+            for category in (ha.name, system.name, "music-assistant", "russell-calendar"):
+                (stage / category).mkdir(exist_ok=True)
+                subprocess.run(["restic", "backup", category], cwd=stage, env=host.environment,
+                               capture_output=True, check=True)
+            receipt = {"started": started, "ended": time.time(), "system": digest}
+            snapshot = discover(host, receipt)
+            self.assertTrue(HA_FILES.issubset(host.archive_paths(snapshot)))
+            self.assertNotIn("/home-assistant/config", host.snapshot(snapshot)["paths"])
+            restore = root / "archive-restore"
+            restore.mkdir()
+            host.restore(snapshot, Path("/home-assistant"), restore)
+            self.assertEqual((restore / "docker/compose.yaml").read_text(), "synthetic")
+            proof = verify_system(root, host, site, receipt)
+            self.assertEqual(proof["revision"], "a" * 40)
+
     def test_encrypted_checkpoint_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

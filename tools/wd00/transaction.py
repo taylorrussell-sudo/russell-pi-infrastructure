@@ -1,6 +1,5 @@
 """A single-host, explicitly stepped Core/MCP maintenance transaction."""
 from contextlib import contextmanager
-from datetime import datetime
 import fcntl
 import hashlib
 import json
@@ -15,6 +14,7 @@ from artifacts import (HEX, ROLES, absolute_dir, atomic_bytes, atomic_json, disj
                        json_file, mount_paths, need, private_dir, private_file, relative, sqlite_check,
                        tree_hash, Refuse)
 from deployment import Deployment, exchange
+from snapshots import discover, recent
 from images import import_archive, is_digest, pin, verify_archive, verify_local
 
 
@@ -117,7 +117,8 @@ class Transaction:
         container = self.host.container(identifier)
         images = expected["ids"]
         descriptor = (container.get("ImageManifestDescriptor") or {}).get("digest")
-        need(container["Image"] in images and (identity is None or container["Image"] == identity)
+        need(container["Name"] == "/" + self.deployment.service and container["Image"] in images
+             and (identity is None or container["Image"] == identity)
              and (descriptor is None or expected["manifest"] is None or descriptor == expected["manifest"]),
              "Running container image or ARM64 manifest differs from the selected release.")
         options = container["HostConfig"]
@@ -203,20 +204,22 @@ class Transaction:
         source = self.run / "support" / "original.compose.yaml"
         atomic_bytes(source, self.deployment.path.read_bytes())
         files = {"original": source, "candidate": private_file(support / "candidate.compose.yaml"),
-                 "rollback": private_file(support / "rollback.compose.yaml")}
+                 "rollback": private_file(support / "rollback.compose.yaml"),
+                 "final": private_file(support / "final.compose.yaml")}
         models = {"original": baseline,
-                  "candidate": self.deployment.versioned(files["candidate"], new),
-                  "rollback": self.deployment.versioned(files["rollback"], recovery)}
+                  "candidate": self.deployment.versioned(files["candidate"], new, restart="no"),
+                  "rollback": self.deployment.versioned(files["rollback"], recovery),
+                  "final": self.deployment.versioned(files["final"], new)}
         selections = {
             side: {"file": hash_file(path), "model": model_hash(models[side]),
-                   "pin": pins[side], "ref": models[side]["services"][self.deployment.service]["image"],
+                   "pin": pins["candidate" if side == "final" else side], "ref": models[side]["services"][self.deployment.service]["image"],
                    "role": endpoint["role"], "identity": endpoint["image"]}
             for side, path, endpoint in (("original", files["original"], old),
                                           ("candidate", files["candidate"], new),
-                                          ("rollback", files["rollback"], recovery))
+                                          ("rollback", files["rollback"], recovery), ("final", files["final"], new))
         }
         baseline_model = self.deployment.normalized(baseline)
-        need(all(self.deployment.normalized(models[side]) == baseline_model for side in ("candidate", "rollback")),
+        need(all(self.deployment.normalized(models[side]) == baseline_model for side in ("candidate", "rollback", "final")),
              "The Compose variants change more than Core image selection.")
         original = selections["original"]
         original["inode"] = config_identity(self.from_dir, old)
@@ -245,7 +248,8 @@ class Transaction:
         labels = container["Config"]["Labels"]
         need(labels.get("com.docker.compose.project") == self.deployment.site["project"]
              and labels.get("com.docker.compose.service") == self.deployment.service
-             and labels.get("com.docker.compose.config-hash") == self.deployment.current_hash(),
+             and labels.get("com.docker.compose.config-hash") in
+             (self.deployment.current_hash(), selection.get("provisional_hash", "")),
              "The actual container does not match the canonical Compose service definition.")
         if need_running:
             self.healthy(container)
@@ -382,6 +386,10 @@ class Transaction:
             source = self.restore(snapshot, self.run / "checkpoint", Path(directory))
             verify_bundle(source, role=self.plan["from"]["role"], expected=self.state["seal"])
         self.write("verified", state_snapshot=snapshot)
+        previous = self.plan["from"]["role"]
+        atomic_json(self.root / f"receipt-{previous}.json", {
+            key: self.state[key] for key in ("plan", "selections", "seal", "image_snapshot",
+                                              "image_archive_sha256", "state_snapshot")})
 
     def stage(self):
         self.phase("verified", "staging")
@@ -465,6 +473,7 @@ class Transaction:
             need(tree_hash(self.from_dir, self.plan["uids"]) == self.state["original"],
                  "Retained baseline changed after capture.")
             target["inode"] = self.state["stage_inode"]
+            self.state["selections"]["final"]["inode"] = target["inode"]
             self.write("reconciling")
         # Only never-started or previously stopped containers can exist in this phase.
         identifier = self.deployment.current_id()
@@ -474,10 +483,9 @@ class Transaction:
         self.exchange_to(target, digest=self.state["staged_digest"])
         self.publish("candidate")
         identifier = self.deployment.select(recreate=True)
-        candidate = self.check_selected(target)
+        candidate = self.check_selected(target, require_policy="no")
         need(candidate["Id"] == identifier and candidate["State"]["Status"] == "created",
-             "Candidate must be a never-started canonical Compose container.")
-        self.host.policy(identifier, "no")
+             "Candidate must be a never-started canonical Compose container with restart disabled.")
         self.write("starting", active_id=identifier, selection=target)
         self.host.start(identifier)
         self.check_selected(target, need_running=True, require_policy="no")
@@ -488,97 +496,90 @@ class Transaction:
         need(state["Running"] and not state["Restarting"] and not state["OOMKilled"]
              and not state.get("Paused", False), "Selected Core is not running normally.")
 
-    def guard(self, kind):
-        current = self.state["phase"] if self.state else None
-        allowed = ("prepared", "accepted", "rolled_back")
-        self.phase(*(allowed + ("candidate",) if kind == "backup" else allowed))
+    def guard(self):
+        self.phase("prepared", "accepted", "rolled_back", "candidate")
         self.deployment.check_units()
         selection = self.state["selection"]
-        container = self.check_selected(selection, need_running=(kind == "backup"))
-        if kind == "launch":
-            self.host.no_writers((self.from_dir, self.to_dir), allowed=(container["Id"],) if container else ())
-            if container is None:
-                self.deployment.select()
-                container = self.check_selected(selection, require_policy="unless-stopped")
-            if not container["State"]["Running"]:
-                self.host.start(container["Id"])
-            self.check_selected(selection, need_running=True, require_policy="unless-stopped")
-        elif kind == "stop":
-            if container and container["State"]["Running"]:
-                self.host.stop(container["Id"], self.plan["stop_grace"])
-        else:
-            if current == "candidate":
-                self.budget()
-                need(container["Id"] == self.state["active_id"], "Candidate instance changed.")
-            started = time.time()
-            self.host.backup(self.deployment.site["backup_argv"])
-            completed = self.check_selected(selection, need_running=True)
-            need(completed["Id"] == container["Id"]
-                 and completed["State"].get("StartedAt") == container["State"].get("StartedAt"),
-                 "Core changed during the scheduled backup.")
-            self.write(backup={"id": container["Id"], "inode": selection["inode"],
-                               "started": started, "ended": time.time()})
+        pending = self.state["phase"] == "candidate"
+        if pending:
+            self.budget()
+        container = self.check_selected(selection, need_running=True,
+                                        require_policy="no" if pending else "unless-stopped")
+        if pending:
+            need(container["Id"] == self.state["active_id"], "Candidate instance changed.")
+        from system_recovery import export_system
+
+        receipt = export_system(self.root, self.host, self.deployment.site)
+        started = time.time()
+        # The existing job owns its shared flock. This process holds only the WD-00 journal lock.
+        self.host.backup(self.deployment.site["backup_argv"])
+        completed = self.check_selected(selection, need_running=True)
+        need(completed["Id"] == container["Id"]
+             and completed["State"].get("StartedAt") == container["State"].get("StartedAt"),
+             "Core changed during the scheduled backup.")
+        backup = {"id": container["Id"], "inode": selection["inode"],
+                  "started": started, "ended": time.time(), "system": receipt}
+        atomic_json(self.root / "backup-receipt.json", backup)
+        self.write(backup=backup)
 
     def check_backup(self, snapshot, container, selection):
         receipt = self.state.get("backup")
         need(receipt and receipt["id"] == container["Id"] and receipt["inode"] == selection["inode"]
              and receipt["started"] >= self.state["started_at"],
              "Run the existing guarded backup job against the active candidate first.")
-        need(re.fullmatch(HEX, snapshot), "Use the full Restic snapshot ID.")
-        details = self.host.snapshot(snapshot)
-        timestamp = datetime.fromisoformat(details["time"]).timestamp()
-        source = Path(self.deployment.site["snapshot_config"])
-        need(source.is_absolute() and source == Path(os.path.normpath(source))
-             and receipt["started"] - 1 <= timestamp <= receipt["ended"] + 1
-             and any(source.is_relative_to(Path(path)) for path in details["paths"]),
-             "Snapshot does not belong to the guarded candidate backup or expected scope.")
+        if snapshot is None:
+            snapshot = discover(self.host, receipt)
+        need(re.fullmatch(HEX, snapshot) and recent(self.host.snapshot(snapshot), receipt),
+             "Snapshot does not belong to the guarded candidate backup interval.")
         with tempfile.TemporaryDirectory(dir=self.run, prefix=".coverage-") as directory:
-            restored = self.restore(snapshot, source, Path(directory))
-            verify_config(restored, selection["role"], self.plan["required"])
-            recorder = self.deployment.site.get("snapshot_recorder", self.plan["recorder"])
-            schema, _ = sqlite_check(restored, recorder, full=True, watermark=self.state["watermark"])
-        return schema
+            restored = self.restore(snapshot, Path("/home-assistant"), Path(directory))
+            need(hash_file(restored / "docker/compose.yaml") == selection["file"],
+                 "The encrypted backup lacks the exact canonical Compose bytes.")
+            config = restored / "config"
+            verify_config(config, selection["role"], self.plan["required"])
+            schema, _ = sqlite_check(config, self.plan["recorder"], full=True,
+                                     watermark=self.state["watermark"])
+        return snapshot, schema
 
     def accept(self, snapshot, token_file, migration_file):
         self.phase("candidate", "committing")
+        self.deployment.check_units()
+        pending = self.state["selections"]["candidate"]
+        target = self.state["selections"]["final"]
         if self.state["phase"] == "candidate":
             self.budget()
-        self.deployment.check_units()
-        target = self.state["selection"]
-        container = self.check_selected(target, need_running=self.state["phase"] == "candidate")
-        need(container is not None, "The recorded candidate is missing.")
-        verify_config(self.from_dir, target["role"], self.plan["required"])
-        if self.state["phase"] == "candidate":
+            container = self.check_selected(pending, need_running=True, require_policy="no")
+            need(container["Id"] == self.state["active_id"], "Candidate instance changed.")
+            verify_config(self.from_dir, target["role"], self.plan["required"])
             self.host.readiness(self.deployment.site["readiness"], token_file, target["pin"]["version"])
-            need(container["Id"] == self.state["active_id"]
-                 and container["HostConfig"]["RestartPolicy"]["Name"] == "no",
-                 "Candidate container or restart policy changed before acceptance.")
             evidence = json_file(migration_file)
             checks = ("marketplace", "recorder", "dashboard", "mcp", "launch")
             need(evidence.get("run") == self.plan["run"] and evidence.get("role") == target["role"]
                  and evidence.get("container") == container["Id"]
                  and all(isinstance(evidence.get(key), str) and evidence[key].strip() for key in checks),
                  "Record explicit migration, recorder, dashboard, MCP and deployment checks for this candidate.")
-            schema = self.check_backup(snapshot, container, target)
-            current = self.check_selected(target, need_running=True, require_policy="no")
+            snapshot, schema = self.check_backup(snapshot, container, pending)
+            current = self.check_selected(pending, need_running=True, require_policy="no")
             need(current["Id"] == container["Id"]
                  and current["State"].get("StartedAt") == container["State"].get("StartedAt"),
                  "Candidate changed during acceptance. Select rollback.")
+            target["provisional_hash"] = self.deployment.current_hash()
             self.write("committing", acceptance={"snapshot": snapshot, "schema": schema,
                        "migration_sha256": hash_file(migration_file), "id": container["Id"]})
-        else:
-            decision = self.state["acceptance"]
-            need(container["Id"] == decision["id"] and snapshot == decision["snapshot"]
-                 and hash_file(migration_file) == decision["migration_sha256"],
-                 "Resume using the exact evidence from the committed acceptance decision.")
-            if not container["State"]["Running"]:
-                self.host.no_writers((self.from_dir, self.to_dir))
-                self.host.start(container["Id"])
-            self.check_selected(target, need_running=True)
-            self.host.readiness(self.deployment.site["readiness"], token_file, target["pin"]["version"])
+        decision = self.state["acceptance"]
+        need(snapshot in (None, decision["snapshot"]) and hash_file(migration_file) == decision["migration_sha256"]
+             and self.deployment.current_id() == decision["id"],
+             "Resume using the exact candidate and evidence from the recorded decision.")
+        self.publish("final")
+        container = self.check_selected(target)
+        if not container["State"]["Running"]:
+            self.host.no_writers((self.from_dir, self.to_dir))
+            self.host.start(container["Id"])
+        self.check_selected(target, need_running=True)
+        self.host.readiness(self.deployment.site["readiness"], token_file, target["pin"]["version"])
         self.host.policy(container["Id"], "unless-stopped")
         self.check_selected(target, need_running=True, require_policy="unless-stopped")
-        self.write("accepted")
+        self.write("accepted", selection=target)
 
     def rollback(self):
         allowed = ("prepared", "freezing", "frozen", "sealed", "verified", "staging", "staged",

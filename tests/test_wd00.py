@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -15,13 +16,14 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 TOOL = Path(__file__).resolve().parents[1] / "tools" / "wd00"
 sys.path.insert(0, str(TOOL))
 
 from artifacts import OCI, Refuse, atomic_json, hash_file, sqlite_check, tree_hash, verify_oci
 from host import Host
-from deployment import TOOL as ENTRYPOINT
+from deployment import TOOL as ENTRYPOINT, shared_lock, trust_file
 from images import import_archive, pin, verify_local
 from transaction import Transaction, locked, verify_bundle
 
@@ -69,7 +71,7 @@ class FakeHost:
                      "fixture/old:pinned": case.old_image, "fixture/new:pinned": case.new_image}
         self.containers = {}
         self.events = []
-        self.snapshots = {}
+        self.snapshot_files = {}
         self.fail_start = False
         self.interrupt_start = False
         self.fail_policy = None
@@ -87,11 +89,13 @@ class FakeHost:
             "Id": identifier, "Image": self.refs[service["image"]],
             "State": {"Running": running, "Status": "running" if running else "created",
                       "Restarting": False, "OOMKilled": False, "ExitCode": 0},
-            "Config": {"Labels": {"com.docker.compose.project": "fixture",
+            "Config": {"Labels": {"com.docker.compose.project": "homeassistant",
+                                 "com.docker.compose.project.config_files": str(self.case.compose),
                                  "com.docker.compose.service": "homeassistant",
                                  "com.docker.compose.config-hash": self.compose_hash(None, compose, None)}},
-            "HostConfig": {"AutoRemove": False, "NetworkMode": "none",
-                           "RestartPolicy": {"Name": "unless-stopped"}},
+            "Name": "/homeassistant",
+            "HostConfig": {"AutoRemove": False, "NetworkMode": "host",
+                           "RestartPolicy": {"Name": service["restart"]}},
             "Mounts": [{"Destination": "/config", "Source": str(self.canonical), "Type": "bind", "RW": True}],
         }
         if running:
@@ -99,6 +103,16 @@ class FakeHost:
 
     def container(self, identifier):
         return copy.deepcopy(self.containers[identifier])
+
+    def named_container(self, name):
+        assert name == "homeassistant"
+        return self.container(self.selected)
+
+    def versions(self):
+        return "29.9.3", "5.7.1"
+
+    def source_model(self, args, path):
+        return self.compose_model(args, path)
 
     def image_details(self, identifier):
         identifier = self.refs.get(identifier, identifier)
@@ -125,20 +139,37 @@ class FakeHost:
         self.selected = RESTORED if json.loads(path.read_text())["services"]["homeassistant"][
             "image"] == "fixture/old:pinned" else NEW
         self.make_container(self.selected, path, running=False)
+        if getattr(self, "interrupt_create", False):
+            raise KeyboardInterrupt
+
+    def reboot(self):
+        for identifier, container in self.containers.items():
+            was_running = container["State"]["Running"]
+            container["State"].update(Running=False, Status="exited")
+            if was_running and container["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped":
+                self.start(identifier)
 
     def unit_property(self, unit, prop):
         if prop == "NeedDaemonReload":
             return "no"
         if prop == "KillMode":
             return "control-group"
+        if prop == "Type":
+            return "oneshot"
+        if prop == "User":
+            return "root"
+        if prop == "TimeoutStartUSec":
+            return "30min"
         if prop == "Unit":
             return "example-backup.service"
         if prop == "ActiveState":
             return "active"
+        if prop == "TimersCalendar":
+            return "{ OnCalendar=*-*-* 03:00:00 ; }"
         if self.ungated:
-            return "unguarded"
-        kind = "backup" if unit == "example-backup.service" else ("launch" if prop == "ExecStart" else "stop")
-        return ("{ argv[]=" + f"{ENTRYPOINT} --root {self.case.root} --socket {self.socket} guard {kind}"
+            return "{ argv[]=" + str(self.case.backup_script) + " ; ignore_errors=no ; }"
+        assert unit == "example-backup.service"
+        return ("{ argv[]=" + f"{ENTRYPOINT} --root {self.case.root} --socket {self.socket} guard backup"
                 + " ; ignore_errors=no ; }")
 
     def mounted_inode(self, container):
@@ -180,12 +211,23 @@ class FakeHost:
         dest = self.case.base / "live-snapshot"
         if dest.exists():
             shutil.rmtree(dest)
-        shutil.copytree(self.canonical, dest)
-        self.snapshots[LIVE_SNAPSHOT] = dest
+        dest.mkdir()
+        shutil.copytree(self.canonical, dest / "config")
+        (dest / "docker").mkdir()
+        shutil.copy2(self.case.compose, dest / "docker/compose.yaml")
+        self.snapshot_files[LIVE_SNAPSHOT] = dest
         self.snapshot_time = datetime.now(timezone.utc).isoformat()
 
     def snapshot(self, _id):
-        return {"time": self.snapshot_time, "paths": [str(self.canonical)]}
+        return {"time": self.snapshot_time, "paths": ["/tmp/example-random-staging/abcd"]}
+
+    def snapshots(self):
+        return [{"id": LIVE_SNAPSHOT, **self.snapshot(LIVE_SNAPSHOT)}]
+
+    def archive_paths(self, _id):
+        from snapshots import HA_FILES
+
+        return HA_FILES
 
     @staticmethod
     def copy(source, dest):
@@ -204,11 +246,26 @@ class FakeHost:
 
     def restic_backup(self, path, _tag):
         snapshot = SNAPSHOT if path.name == "image" else STATE_SNAPSHOT
-        self.snapshots[snapshot] = path
+        self.snapshot_files[snapshot] = path
         return snapshot
 
     def restore(self, snapshot, _source, target):
-        return shutil.copytree(self.snapshots[snapshot], target, symlinks=True, dirs_exist_ok=True)
+        return shutil.copytree(self.snapshot_files[snapshot], target, symlinks=True, dirs_exist_ok=True)
+
+
+def mapped_root_ownership():
+    """The cloud sandbox exposes these ancestors as unmapped host UID/GID."""
+    original = Path.stat
+
+    def path_stat(path, *args, **kwargs):
+        result = original(path, *args, **kwargs)
+        if str(path) in ("/tmp", "/") and result.st_uid == 65534:
+            values = list(result)
+            values[4:6] = [0, 0]
+            return os.stat_result(values)
+        return result
+
+    return patch.object(Path, "stat", path_stat)
 
 
 class Workflow(unittest.TestCase):
@@ -240,9 +297,15 @@ class Workflow(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
+        ownership = mapped_root_ownership()
+        ownership.start()
+        self.addCleanup(ownership.stop)
         self.base = Path(self.temp.name)
         self.root = self.base / "private"
         self.root.mkdir(mode=0o700)
+        system = patch("system_recovery.export_system", return_value="fixture-system-receipt")
+        system.start()
+        self.addCleanup(system.stop)
         self.run = self.root / "fixture"
         self.run.mkdir(mode=0o700)
         self.state = self.base / "baseline"
@@ -273,21 +336,27 @@ class Workflow(unittest.TestCase):
             "rollback_ref": "fixture/old:pinned",
             "required": [".storage/taskmate", ".storage/lovelace"], "reviewed_diff": EMPTY_DIFF,
             "writable_layer": "clean", "window_seconds": 600, "reserve_seconds": 120, "stop_grace": 15,
-            "deployment": {"compose": str(self.compose), "project": "fixture",
+            "deployment": {"compose": str(self.compose), "project": "homeassistant",
+                           "compose_owner": [uid, gid],
                            "service": "homeassistant", "backup_argv": [str(self.backup_script)],
                            "backup_inputs": {str(self.backup_script): hash_file(self.backup_script)},
-                           "launch_unit": "example.service", "backup_unit": "example-backup.service",
-                           "backup_timer": "example-backup.timer", "snapshot_config": str(self.state),
+                           "backup_unit": "example-backup.service",
+                           "backup_timer": "example-backup.timer",
                            "readiness": "http://127.0.0.1:8123/api/config"},
         }
         for path, image in ((self.compose, "fixture/old:stable"),
                             (support / "candidate.compose.yaml", "fixture/new:pinned"),
+                            (support / "final.compose.yaml", "fixture/new:pinned"),
                             (support / "rollback.compose.yaml", "fixture/old:pinned")):
-            service = {"image": image, "restart": "unless-stopped",
+            service = {"image": image, "restart": "unless-stopped", "container_name": "homeassistant",
                        "volumes": [{"source": str(self.state), "target": "/config", "type": "bind"}]}
             if path != self.compose:
                 service.update(platform="linux/arm64", pull_policy="never")
-            atomic_json(path, {"name": "fixture", "services": {"homeassistant": service}})
+            if path.name == "candidate.compose.yaml":
+                service["restart"] = "no"
+            atomic_json(path, {"name": "homeassistant", "services": {"homeassistant": service}})
+        self.compose.chmod(0o664)
+        self.state.chmod(0o775)
         if self.role == "B":
             source = self.run / "mcp95"
             source.mkdir()
@@ -311,7 +380,7 @@ class Workflow(unittest.TestCase):
         t = self.prepare()
         t.freeze()
         t.seal()
-        self.host.snapshots[STATE_SNAPSHOT] = self.run / "checkpoint"
+        self.host.snapshot_files[STATE_SNAPSHOT] = self.run / "checkpoint"
         return t
 
     def stage(self):
@@ -344,28 +413,32 @@ class Workflow(unittest.TestCase):
         canonical_inode = Transaction.inode(self.state)
         promote(t)
         self.migrate()
-        t.guard("backup")
+        t.guard()
         t.accept(LIVE_SNAPSHOT, *self.evidence())
         self.assertEqual(t.state["phase"], "accepted")
         self.assertFalse(self.host.container(OLD)["State"]["Running"])
+        self.host.reboot()
+        self.assertTrue(self.host.container(NEW)["State"]["Running"])
         self.assertEqual(self.host.container(NEW)["HostConfig"]["RestartPolicy"]["Name"], "unless-stopped")
         with self.assertRaises(Refuse):
             self.host.stop(NEW, 15)
-            t.guard("backup")
-        self.transaction().guard("launch")
-        self.transaction().guard("backup")
-        self.assertEqual((self.host.snapshots[LIVE_SNAPSHOT] / "configuration.yaml").read_text(),
+            t.guard()
+        self.host.start(NEW)
+        self.transaction().guard()
+        self.assertEqual((self.host.snapshot_files[LIVE_SNAPSHOT] / "config/configuration.yaml").read_text(),
                          "candidate-only state")
         self.assertNotEqual(Transaction.inode(self.state), canonical_inode)
         self.assertIn("fixture/new:pinned", self.compose.read_text())
+        self.assertEqual(stat.S_IMODE(self.compose.stat().st_mode), 0o664)
+        self.assertEqual(stat.S_IMODE(self.state.stat().st_mode), 0o775)
         self.transaction().rollback()
         self.assertEqual(self.transaction().state["phase"], "rolled_back")
         self.assertTrue(self.host.container(RESTORED)["State"]["Running"])
         self.assertFalse(self.host.container(NEW)["State"]["Running"])
         self.assertEqual(Transaction.inode(self.state), canonical_inode)
         self.assertIn("fixture/old:pinned", self.compose.read_text())
-        self.transaction().guard("backup")
-        self.assertEqual((self.host.snapshots[LIVE_SNAPSHOT] / "configuration.yaml").read_text(), "fixture")
+        self.transaction().guard()
+        self.assertEqual((self.host.snapshot_files[LIVE_SNAPSHOT] / "config/configuration.yaml").read_text(), "fixture")
         self.assertEqual((self.target / "configuration.yaml").read_text(), "candidate-only state")
 
     def test_guard_requires_actual_mount_and_compose_selection(self):
@@ -376,11 +449,11 @@ class Workflow(unittest.TestCase):
         mounted = active["mounted_inode"]
         active["mounted_inode"] = t.state["selections"]["original"]["inode"]
         with self.assertRaisesRegex(Refuse, "canonical directory inode"):
-            t.guard("backup")
+            t.guard()
         active["mounted_inode"] = mounted
         active["Config"]["Labels"]["com.docker.compose.config-hash"] = "other"
         with self.assertRaisesRegex(Refuse, "canonical Compose service"):
-            t.guard("backup")
+            t.guard()
         self.assertFalse(any(event[0] == "backup" for event in self.host.events))
 
     def test_existing_backup_program_drift_blocks_scheduled_run(self):
@@ -388,7 +461,7 @@ class Workflow(unittest.TestCase):
         t.start()
         self.backup_script.write_text("unreviewed selection")
         with self.assertRaisesRegex(Refuse, "backup entrypoint or input files changed"):
-            self.transaction().guard("backup")
+            self.transaction().guard()
 
     def test_pinned_image_and_guard_contract_fail_closed(self):
         actual = self.host.containers[OLD]["Image"]
@@ -397,16 +470,100 @@ class Workflow(unittest.TestCase):
             self.transaction().begin(self.plan)
         self.host.containers[OLD]["Image"] = actual
         self.host.ungated = True
-        with self.assertRaisesRegex(Refuse, "missing the exact WD-00 guard"):
+        with self.assertRaisesRegex(Refuse, "backup command differs"):
             self.transaction().begin(self.plan)
         self.assertEqual(self.host.events, [])
+
+    def test_interrupted_create_and_reboot_never_start_unaccepted_core(self):
+        t = self.stage()
+        self.host.interrupt_create = True
+        with self.assertRaises(KeyboardInterrupt):
+            t.start()
+        self.assertEqual(self.host.container(NEW)["HostConfig"]["RestartPolicy"]["Name"], "no")
+        self.host.reboot()
+        self.assertFalse(self.host.container(NEW)["State"]["Running"])
+        self.assertFalse(self.host.container(OLD)["State"]["Running"])
+        self.host.interrupt_create = False
+        self.transaction().rollback()
+        self.host.reboot()
+        self.assertTrue(self.host.container(RESTORED)["State"]["Running"])
+
+    def test_snapshot_discovery_automated_without_staging_path_assumption(self):
+        t = self.stage()
+        t.start()
+        self.migrate()
+        t.guard()
+        t.accept(None, *self.evidence())
+        self.assertEqual(t.state["acceptance"]["snapshot"], LIVE_SNAPSHOT)
+
+    def test_owner_private_group_preserved_and_other_group_member_refused(self):
+        uid, gid = os.geteuid(), os.getegid()
+        self.assertEqual(stat.S_IMODE(trust_file(self.compose, uid, gid).st_mode), 0o664)
+        with self.assertRaisesRegex(Refuse, "owner/group"):
+            trust_file(self.compose, uid + 1, gid)
+        with patch("deployment.grp.getgrgid") as group, patch("deployment.pwd.getpwnam") as member:
+            group.return_value.gr_mem = ["synthetic-untrusted-member"]
+            member.return_value.pw_uid = uid + 1
+            with self.assertRaisesRegex(Refuse, "group write"):
+                trust_file(self.compose, uid, gid)
+
+    def test_qualification_inventory_has_no_journal_or_backup_side_effect(self):
+        from qualification import qualify
+
+        args = SimpleNamespace(owner=[os.geteuid(), os.getegid()], metadata=self.root,
+                               snapshots=False, backup_unit=None, timer=None, shared_lock=None,
+                               token_file=None)
+        with patch("qualification.pin", return_value=self.old_pin):
+            report = qualify(self.host, self.root, args, None)
+        self.assertEqual(report["canonical Docker deployment"], "PASS")
+        self.assertEqual(report["release pins and critical configuration"], "PASS")
+        self.assertEqual(report["encrypted HA archive selector"], "BLOCKED")
+        self.assertFalse((self.root / "transaction.json").exists())
+        self.assertEqual(self.host.events, [])
+
+    def test_plan_generation_uses_canonical_ids_and_creates_pending_policy(self):
+        from qualification import generate
+
+        (self.root / "oci").mkdir()
+        proxy = self.base / "proxy-evidence"
+        proxy.write_text("synthetic")
+        proxy.chmod(0o600)
+        args = SimpleNamespace(run="generated-ab", to="B", candidate_ref="fixture/new:pinned",
+                               rollback_ref="fixture/old:pinned", image_receipts=None,
+                               layer="clean", diff=None, uid=[], window=600, reserve=120, proxy=proxy)
+        with patch("qualification.pin", side_effect=self.fake_pin):
+            result = generate(self.root, self.host, self.plan["deployment"], args)
+        plan = json.loads(Path(result["plan"]).read_text())
+        self.assertEqual(plan["from"]["id"], OLD)
+        self.assertEqual(plan["from"]["config"], str(self.state))
+        self.assertEqual(plan["to"]["image"], self.new_image)
+        self.assertIn(".storage/taskmate", plan["required"])
+        private = self.root / "generated-ab/support"
+        for side, policy in (("candidate", "no"), ("final", "unless-stopped"), ("rollback", "unless-stopped")):
+            service = json.loads((private / f"{side}.compose.yaml").read_text())["services"]["homeassistant"]
+            self.assertEqual(service["restart"], policy)
+            self.assertEqual(service["volumes"][0]["source"], str(self.state))
+        self.assertFalse((self.root / "transaction.json").exists())
+
+    def test_operator_backup_does_not_hold_either_lock(self):
+        from wd00 import main
+
+        atomic_json(self.root / "site.json", self.plan["deployment"])
+        atomic_json(self.root / "enrollment.json", {"config": str(self.state)})
+        args = SimpleNamespace(command="run-backup", root=self.root, socket=self.host.socket, confirmed=True)
+        with patch("wd00.Host", return_value=self.host), patch("wd00.locked") as journal, \
+             patch("wd00.shared_lock") as shared, patch.object(self.host, "run") as run:
+            self.assertEqual(main(args), {"backup": "completed"})
+        journal.assert_not_called()
+        shared.assert_not_called()
+        run.assert_called_once_with("systemctl", "start", "example-backup.service", timeout=1900)
 
     def test_incomplete_encrypted_restore_blocks_staging(self):
         t = self.seal()
         incomplete = self.base / "incomplete"
         shutil.copytree(self.run / "checkpoint", incomplete)
         (incomplete / "config/.storage/taskmate").unlink()
-        self.host.snapshots[STATE_SNAPSHOT] = incomplete
+        self.host.snapshot_files[STATE_SNAPSHOT] = incomplete
         with self.assertRaises(Refuse):
             t.verify_state(STATE_SNAPSHOT)
         with self.assertRaises(Refuse):
@@ -421,9 +578,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.transaction().state["phase"], "reconciling")
         self.assertIn("fixture/new:pinned", self.compose.read_text())
         with self.assertRaises(Refuse):
-            self.transaction().guard("backup")
-        with self.assertRaises(Refuse):
-            self.transaction().guard("launch")
+            self.transaction().guard()
         self.host.fail_compose_create = False
         self.transaction().rollback()
         self.assertEqual(self.transaction().state["phase"], "rolled_back")
@@ -473,7 +628,7 @@ class Workflow(unittest.TestCase):
         self.host.ready = True
         with self.assertRaisesRegex(Refuse, "guarded backup job"):
             t.accept(LIVE_SNAPSHOT, *evidence)
-        t.guard("backup")
+        t.guard()
         with self.assertRaisesRegex(Refuse, "persisted writes"):
             t.accept(LIVE_SNAPSHOT, *evidence)
         self.assertEqual(self.transaction().state["phase"], "candidate")
@@ -482,13 +637,13 @@ class Workflow(unittest.TestCase):
         t = self.stage()
         t.start()
         self.migrate()
-        t.guard("backup")
+        t.guard()
         real_time = self.host.snapshot_time
         self.host.snapshot_time = datetime(2000, 1, 1, tzinfo=timezone.utc).isoformat()
         with self.assertRaisesRegex(Refuse, "Snapshot does not belong"):
             t.accept(LIVE_SNAPSHOT, *self.evidence())
         self.host.snapshot_time = real_time
-        (self.host.snapshots[LIVE_SNAPSHOT] / "www").rename(self.base / "lost-www")
+        (self.host.snapshot_files[LIVE_SNAPSHOT] / "config/www").rename(self.base / "lost-www")
         with self.assertRaisesRegex(Refuse, "Frontend resource directory"):
             t.accept(LIVE_SNAPSHOT, *self.evidence())
 
@@ -496,14 +651,14 @@ class Workflow(unittest.TestCase):
         t = self.stage()
         t.start()
         self.migrate()
-        t.guard("backup")
+        t.guard()
         evidence = self.evidence()
         self.host.fail_policy = "unless-stopped"
         with self.assertRaises(KeyboardInterrupt):
             t.accept(LIVE_SNAPSHOT, *evidence)
         self.assertEqual(self.transaction().state["phase"], "committing")
         with self.assertRaises(Refuse):
-            self.transaction().guard("backup")
+            self.transaction().guard()
         self.host.stop(NEW, 15)
         self.host.fail_policy = None
         with self.assertRaises(Refuse):
@@ -553,7 +708,7 @@ class Workflow(unittest.TestCase):
             t = instance.stage()
             t.start()
             instance.migrate()
-            t.guard("backup")
+            t.guard()
             t.accept(LIVE_SNAPSHOT, *instance.evidence())
             self.assertEqual(instance.host.container(NEW)["Image"], instance.new_pin["ids"][0])
             archive = instance.run / "image/image.tar"
@@ -595,7 +750,7 @@ class MCPWorkflow(unittest.TestCase):
             self.assertIn("9.2.0", (example.state / MCP).read_text())
             t.start()
             example.migrate()
-            t.guard("backup")
+            t.guard()
             t.accept(LIVE_SNAPSHOT, *example.evidence())
             example.transaction().rollback()
             self.assertEqual(example.transaction().state["selection"]["role"], "B")
@@ -613,6 +768,21 @@ class Artifacts(unittest.TestCase):
                                      "status"], capture_output=True, text=True)
             self.assertNotEqual(cp.returncode, 0)
             self.assertIn("holds the transaction lock", cp.stderr)
+
+    def test_shared_backup_lock_is_distinct_and_fail_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shared = root / "existing-backup.lock"
+            shared.touch(mode=0o600)
+            with locked(root), shared_lock(shared, owner=os.geteuid()):
+                child = subprocess.run(["flock", "-n", str(shared), "true"], capture_output=True)
+                self.assertNotEqual(child.returncode, 0)
+                with self.assertRaisesRegex(Refuse, "shared backup or maintenance lock is busy"):
+                    with shared_lock(shared, owner=os.geteuid()):
+                        self.fail("Two writers acquired the same flock.")
+            with locked(root):
+                # The existing backup job can still acquire its own lock while WD-00 is held.
+                subprocess.run(["flock", "-n", str(shared), "true"], capture_output=True, check=True)
 
     def test_secret_safe_cli_and_adapter_diagnostics(self):
         with tempfile.TemporaryDirectory(prefix="synthetic-secret-marker-") as directory:

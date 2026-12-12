@@ -10,9 +10,14 @@ import sqlite3
 import sys
 import tarfile
 
+sys.dont_write_bytecode = True
+
 from artifacts import (HEX, OCI, ROLES, absolute_dir, hash_file, json_file, need, private_dir,
                        private_file, sqlite_check, tree_hash, verify_oci, Refuse)
 from host import Host
+from deployment import Deployment, shared_lock
+from qualification import enroll, generate, guard_baseline, owner, qualify
+from system_recovery import verify_program, verify_system
 from images import import_archive
 from transaction import Transaction, locked, verify_bundle
 
@@ -50,9 +55,41 @@ def parser():
         if name == "prepare":
             start.add_argument("--confirmed", action="store_true")
     guard = sub.add_parser("guard")
-    guard.add_argument("kind", choices=("launch", "stop", "backup"))
+    guard.add_argument("kind", choices=("backup",))
+    for name in ("qualify", "enroll"):
+        site = sub.add_parser(name)
+        site.add_argument("--owner", type=owner, default=[1000, 1000])
+        site.add_argument("--backup-unit")
+        site.add_argument("--timer")
+        site.add_argument("--shared-lock", type=Path)
+        site.add_argument("--backup-input", type=Path, action="append", default=[])
+        site.add_argument("--metadata", type=Path)
+        site.add_argument("--system-archive", default="/raspberry-pi-system/wd00")
+        if name == "enroll":
+            site.add_argument("--source", type=Path, required=True)
+            site.add_argument("--revision", required=True)
+            site.add_argument("--confirmed", action="store_true")
+        else:
+            site.add_argument("--snapshots", action="store_true")
+            site.add_argument("--token-file", type=Path)
+    plan = sub.add_parser("plan")
+    plan.add_argument("run")
+    plan.add_argument("--to", choices=("B", "C"), required=True)
+    plan.add_argument("--candidate-ref", required=True)
+    plan.add_argument("--rollback-ref", required=True)
+    plan.add_argument("--proxy", type=Path, required=True)
+    plan.add_argument("--mcp-tree", type=Path)
+    plan.add_argument("--image-receipts", type=Path)
+    plan.add_argument("--uid", type=int, action="append", default=[])
+    plan.add_argument("--layer", choices=("clean", "reviewed-ephemeral", "captured"), default="clean")
+    plan.add_argument("--diff")
+    plan.add_argument("--window", type=int, required=True)
+    plan.add_argument("--reserve", type=int, required=True)
+    plan.add_argument("--confirmed", action="store_true")
+    for name in ("run-backup", "verify-system"):
+        sub.add_parser(name).add_argument("--confirmed", action="store_true")
     accept = sub.add_parser("accept")
-    accept.add_argument("snapshot")
+    accept.add_argument("snapshot", nargs="?")
     accept.add_argument("--token-file", type=Path, required=True)
     accept.add_argument("--migration-file", type=Path, required=True)
     accept.add_argument("--confirmed", action="store_true")
@@ -178,29 +215,71 @@ def main(args):
             need(set(expected["ids"]) == set(official) and expected["config"] == official[2]
                  and expected["manifest"] == official[1], "Official archive receipt differs from the OCI pins.")
         return {"images": import_archive(host, archive, expected, clean=True)}
+    if name == "qualify":
+        root = args.root
+        site_file = root / "site.json"
+        site = json_file(private_file(site_file)) if site_file.exists() else None
+        rows = qualify(host, root, args, site)
+        for check, outcome in rows.items():
+            print(f"{outcome:7} {check}")
+        if "FAIL" in rows.values():
+            raise SystemExit(1)
+        if "BLOCKED" in rows.values():
+            raise SystemExit(2)
+        return None
     root = private_dir(args.root)
+    if name == "run-backup":
+        # Do not take either lock while systemd starts the guarded existing job.
+        site = json_file(private_file(root / "site.json"))
+        enrollment = json_file(private_file(root / "enrollment.json"))
+        deployment = Deployment(root, host, {"from": {"config": enrollment["config"]}, "deployment": site})
+        deployment.check_units()
+        host.run("systemctl", "start", site["backup_unit"], timeout=1900)
+        return {"backup": "completed"}
     with locked(root):
+        if name == "enroll":
+            return enroll(root, host, args)
+        site = json_file(private_file(root / "site.json"))
+        program = verify_program(root / "program")
+        need(Path(__file__).resolve() == root / "program/wd00.py", "Use the enrolled WD-00 program.")
+        if name == "verify-system":
+            return verify_system(root, host, site, json_file(private_file(root / "backup-receipt.json")))
         t = Transaction(root, host)
-        if name == "begin":
-            t.begin(json_file(private_file(args.plan)))
-        elif name == "prepare":
-            return prepare(t, json_file(private_file(args.plan)))
-        elif name == "promote":
-            return promote(t)
-        elif name == "guard":
-            t.guard(args.kind)
-        elif name == "accept":
-            t.accept(args.snapshot, private_file(args.token_file), private_file(args.migration_file))
-        elif name == "verify-image":
-            return t.verify_image(args.snapshot)
-        elif name == "verify-state":
-            t.verify_state(args.snapshot)
-        else:
-            operation = getattr(t, name)
-            result = operation()
-            if result is not None:
-                return result
-        return {"phase": t.state["phase"]}
+        if name == "guard":
+            if t.state:
+                need(t.deployment.site == site, "The journal does not match the enrolled backup job.")
+                t.guard()
+            else:
+                guard_baseline(root, host, site)
+            return {"backup": "completed"}
+        # Lock order is WD-00, then the existing job's stable flock.
+        with shared_lock(Path(site["shared_lock"])):
+            if name == "plan":
+                return generate(root, host, site, args)
+            if name in ("begin", "prepare"):
+                pending = json_file(private_file(args.plan))
+                proof = json_file(private_file(root / "system-proof.json"))
+                need(pending["deployment"] == site and proof["revision"] == program["revision"]
+                     and proof["site"] == hash_file(root / "site.json")
+                     and (t.state.get("plan", {}).get("run") == pending["run"]
+                          or proof["transaction"] == [t.state.get("plan", {}).get("run"), t.state.get("phase")]),
+                     "Verify System recovery coverage for the enrolled utility before preparing.")
+                if name == "prepare":
+                    return prepare(t, pending)
+                t.begin(pending)
+            else:
+                need(t.deployment.site == site, "The journal does not match the enrolled backup job.")
+                if name == "promote":
+                    return promote(t)
+                if name == "accept":
+                    t.accept(args.snapshot, private_file(args.token_file), private_file(args.migration_file))
+                elif name in ("verify-image", "verify-state"):
+                    getattr(t, name.replace("-", "_"))(args.snapshot)
+                else:
+                    value = getattr(t, name)()
+                    if value is not None:
+                        return value
+            return {"phase": t.state["phase"]}
 
 
 if __name__ == "__main__":
@@ -208,10 +287,12 @@ if __name__ == "__main__":
     if args.command != "guard":
         os.umask(0o077)
     try:
-        print(json.dumps(main(args), sort_keys=True))
+        output = main(args)
+        if output is not None:
+            print(json.dumps(output, sort_keys=True))
     except Refuse as exc:
         sys.exit(f"WD-00 stopped: {exc}")
-    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error, tarfile.TarError):
+    except (AttributeError, IndexError, KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error, tarfile.TarError):
         sys.exit("WD-00 stopped: invalid data or local resource failure. Inspect private operator evidence.")
     except KeyboardInterrupt:
         sys.exit("WD-00 interrupted. Check status and follow interrupted-operation recovery.")

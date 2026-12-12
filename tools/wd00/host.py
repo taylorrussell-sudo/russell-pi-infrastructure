@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import signal
 from pathlib import Path
 import stat
 import subprocess
@@ -42,6 +43,16 @@ class Host:
         rows = json.loads(self.run("docker", "container", "inspect", container_id, timeout=15))
         need(len(rows) == 1 and rows[0]["Id"] == container_id, "Container ID mismatch.")
         return rows[0]
+
+    def named_container(self, name):
+        info, = json.loads(self.run("docker", "container", "inspect", name, timeout=15))
+        need(info["Name"] == "/" + name, "Expected the canonical Docker container name.")
+        return info
+
+    def versions(self):
+        engine = self.run("docker", "version", "--format", "{{.Server.Version}}", timeout=15).decode().strip()
+        compose = self.run("docker", "compose", "version", "--short", timeout=15).decode().strip().lstrip("v")
+        return engine, compose
 
     def image_details(self, reference):
         common = ("image", "inspect")
@@ -92,18 +103,39 @@ class Host:
         self.compose_run(args, path, "up", "--no-deps", "--no-build", "--pull", "never", *options, service)
 
     def backup(self, argv):
+        # The existing oneshot retains its environment, logs, cgroup and timeout.
+        # Only the pending candidate has an additional rollback decision deadline.
+        timeout = None if self.deadline is None else self.deadline - time.monotonic()
+        need(timeout is None or timeout > 0, "Candidate decision deadline passed. Select rollback.")
         try:
-            self.run(*argv, timeout=1800)
-        except Refuse:
-            raise Refuse("The existing guarded backup command failed or timed out.") from None
+            with subprocess.Popen(argv, start_new_session=True) as child:
+                try:
+                    status = child.wait(timeout=timeout)
+                except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                    os.killpg(child.pid, signal.SIGKILL)
+                    raise Refuse("Guarded backup interrupted. Check the service before rollback.") from None
+        except OSError:
+            raise Refuse("The existing guarded backup command could not run.") from None
+        need(status == 0, "The existing guarded backup command failed. Check the service log.")
 
     def restic_backup(self, source, tag):
         rows = self.run("restic", "backup", "--json", "--tag", tag, source, timeout=1800)
         result, = [row for row in map(json.loads, rows.splitlines()) if row["message_type"] == "summary"]
         return result["snapshot_id"]
 
+    def source_model(self, args, path):
+        return json.loads(self.compose_run(args, path, "config", "--no-interpolate",
+                          "--no-env-resolution", "--no-path-resolution", "--format", "json"))
+
+    def snapshots(self):
+        return json.loads(self.run("restic", "--no-lock", "--no-cache", "snapshots", "--json", timeout=60))
+
+    def archive_paths(self, identifier):
+        data = self.run("restic", "--no-lock", "--no-cache", "ls", "--json", identifier, timeout=120)
+        return {item["path"] for item in map(json.loads, data.splitlines()) if item.get("type") == "file"}
+
     def snapshot(self, identifier):
-        return json.loads(self.run("restic", "cat", "snapshot", identifier, timeout=60))
+        return json.loads(self.run("restic", "--no-lock", "--no-cache", "cat", "snapshot", identifier, timeout=60))
 
     def readiness(self, url, token_file, version):
         parsed = urlsplit(url)

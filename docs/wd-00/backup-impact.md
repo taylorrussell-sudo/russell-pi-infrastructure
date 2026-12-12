@@ -31,3 +31,8 @@ Record `data_added_packed` and `total_duration` from a private `restic backup --
 | Full NVMe exercise | Deferred to wider disaster recovery. Includes bootloader, host OS, services, credentials, independently managed application recovery, storage layout and full bring-up in order. It is separate from Core rollback acceptance. |
 
 The toolbox hashes xattrs, hard-link topology and ownership and fails closed when restore cannot reproduce them. It skips no required file by design. The supported layout has a single writable config bind and SQLite inside that tree. Out-of-scope volume writes, remote databases, unaccounted external state, unsafe special files and excluded resources need a separate reviewed coverage plan. Any private checkpoint receipts belong outside Git, with an independently reachable record of role, full snapshot IDs, saved archive hash, recovery image ID, seal, cutoff and exact tool revision.
+
+
+## System control coverage
+
+The existing `raspberry-pi-system` stage includes a bounded WD-00 payload of up to 2 MiB of source control files plus a small generated manifest. Include only the exact installed revision, private site and backup definitions, changed source-selection inputs, journal, Compose variants and retained checkpoint receipts. A separate System subtree restore verifies this payload before the first prepare and after each completed transaction. The image tar, config checkpoint, failed candidate, public wheelhouse and scratch restores stay outside the daily System selection. The consolidated job still runs all four categories through its existing Rclone/Restic, SQLite, alert and timer settings.
