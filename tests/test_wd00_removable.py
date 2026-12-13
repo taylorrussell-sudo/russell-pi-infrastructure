@@ -152,6 +152,31 @@ def tar_bytes(entries):
     return result.getvalue()
 
 
+SITE_PACKAGES = "usr/local/lib/python3.14/site-packages"
+CERTIFI_PATH = f"{SITE_PACKAGES}/certifi/cacert.pem"
+CERTIFI_DIST = f"{SITE_PACKAGES}/certifi-2026.11.20.dist-info"
+# Synthetic public CA certificate for wd00-fixture.example. The key was discarded.
+PUBLIC_CA = b"""-----BEGIN CERTIFICATE-----
+MIIBQDCB86ADAgECAgIQkjAFBgMrZXAwHzEdMBsGA1UEAwwUd2QwMC1maXh0dXJl
+LmV4YW1wbGUwHhcNMjYxMjEzMjM0ODIwWhcNMzYxMjEwMjM0ODIwWjAfMR0wGwYD
+VQQDDBR3ZDAwLWZpeHR1cmUuZXhhbXBsZTAqMAUGAytlcAMhAD7NnvUt0u8oKsfO
+WR13xCYQn20L2iXU+wajE5S6YPNEo1MwUTAdBgNVHQ4EFgQUo2x5T5X9fKcjf3Xj
+28XmhkaRy48wHwYDVR0jBBgwFoAUo2x5T5X9fKcjf3Xj28XmhkaRy48wDwYDVR0T
+AQH/BAUwAwEB/zAFBgMrZXADQQAK/q4rmKOjy+t7NLrrC7hLTezWXhM9JQTFJGYY
+qeZSTz77PbtX+NNGYETytAR9ioMZ6zqzPULcobenVOYd6igE
+-----END CERTIFICATE-----
+"""
+PRIVATE_KEY_MARKER = b"-----BEGIN PRIVATE KEY-----\nZml4dHVyZQ==\n-----END PRIVATE KEY-----\n"
+
+
+def certifi_entries(bundle, *, claimed=None, record_path=f"{CERTIFI_DIST}/RECORD"):
+    digest = hashlib.sha256(bundle if claimed is None else claimed).digest()
+    encoded = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+    return {CERTIFI_PATH: bundle,
+            f"{CERTIFI_DIST}/METADATA": b"Name: certifi\nVersion: 2026.11.20\n",
+            record_path: f"certifi/cacert.pem,sha256={encoded},{len(bundle)}\n".encode()}
+
+
 class RuntimeChecks(unittest.TestCase):
     def test_runtime_stream_copies_only_approved_paths_and_counts_packages(self):
         entries = {"etc/local-software": b"needed", "config/private": b"excluded",
@@ -170,7 +195,8 @@ class RuntimeChecks(unittest.TestCase):
         self.assertEqual(packages["example"][0], "1.0")
         with tarfile.open(fileobj=io.BytesIO(output.getvalue())) as result:
             self.assertEqual(result.getnames(), ["etc/local-software"])
-        for unsafe in ("/config/auth", "etc/ssh/key", "usr/lib/.env", "../relative", "var/log/app"):
+        for unsafe in ("/config/auth", "etc/ssh/key", "usr/lib/.env", "../relative", "var/log/app",
+                       "etc/ssl/example.PEM", CERTIFI_PATH):
             with self.subTest(unsafe=unsafe), self.assertRaises(Refuse):
                 software_path(unsafe)
 
@@ -178,16 +204,20 @@ class RuntimeChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             destination = private(root / "build")
-            baseline = {f"example-{i}": ["1.0"] for i in range(1627)}
-            live = {**baseline, **{f"example-{i}": ["2.0"] for i in range(25)},
+            baseline = {"certifi": ["2026.7.22"], **{f"example-{i}": ["1.0"] for i in range(1, 1627)}}
+            live = {**baseline, "certifi": ["2026.11.20"], **{f"example-{i}": ["2.0"] for i in range(1, 25)},
                     **{f"extra-{i}": ["1.0"] for i in range(22)}}
             atomic_json(root / "base.json", baseline)
             atomic_json(root / "live.json", live)
             atomic_json(root / "config.json", {"config": {"Cmd": ["core"]}})
             entries = {f"usr/lib/python3.14/site-packages/{name}-{versions[0]}.dist-info/METADATA":
-                       f"Name: {name}\nVersion: {versions[0]}\n".encode() for name, versions in live.items()}
-            delta = {path: "A" for path in entries
-                     if "extra-" in path or "-2.0." in path}
+                       f"Name: {name}\nVersion: {versions[0]}\n".encode()
+                       for name, versions in live.items() if name != "certifi"}
+            delta = {path: "A" for path in entries if "extra-" in path or "-2.0." in path}
+            certifi = certifi_entries(PUBLIC_CA)
+            entries.update(certifi)
+            delta.update(dict.fromkeys(certifi, "A"))
+            delta[CERTIFI_PATH] = "C"
             delta["etc/test-policy"] = "C"
             delta["config/secret"] = "C"
             entries.update({"etc/test-policy": b"required", "config/secret": b"excluded"})
@@ -204,17 +234,39 @@ class RuntimeChecks(unittest.TestCase):
             host.image_details.return_value = (index, {"Os": "linux", "Architecture": "arm64",
                     "Config": {"Labels": {"io.hass.version": version}}, "RootFS": {"Layers": layer}})
             host.run.return_value = "".join(f"{code} /{path}\n" for path, code in delta.items()).encode()
-            review = runtime_audit(host, OLD)
-            atomic_json(root / "review.json", review)
-            audit_sha256 = hash_file(root / "review.json")
-            approvals = {path: {"fingerprint": entry["fingerprint"], "action": "include", "reason": "fixture"}
-                         for path, entry in review["exceptions"].items()}
-            atomic_json(root / "approvals.json", approvals)
             with patch("runtime_capture.verify_oci",
-                       return_value={"image": config, "manifest": manifest, "diff_ids": layer}):
+                       return_value={"image": config, "manifest": manifest, "diff_ids": layer}), \
+                 patch.multiple("runtime_capture", CERTIFI_SHA256=hashlib.sha256(PUBLIC_CA).hexdigest(),
+                                CERTIFI_BYTES=len(PUBLIC_CA)):
+                def approve_audit():
+                    review = runtime_audit(host, OLD)
+                    atomic_json(root / "review.json", review)
+                    approvals = {
+                        path: {"fingerprint": entry["fingerprint"], "action": "include", "reason": "fixture"}
+                        for path, entry in review["exceptions"].items()
+                    }
+                    atomic_json(root / "approvals.json", approvals)
+                    return review, hash_file(root / "review.json")
+
+                entries.update(certifi_entries(PUBLIC_CA + PRIVATE_KEY_MARKER))
+                invalid, invalid_sha256 = approve_audit()
+                self.assertIn(CERTIFI_PATH, invalid["exceptions"])
+                with self.assertRaisesRegex(Refuse, "Only the pinned public Certifi bundle"):
+                    capture(host, OLD, root, version, root / "review.json", root / "base.json",
+                            root / "live.json", destination, invalid_sha256, root / "approvals.json")
+                entries.update(certifi)
+                review, audit_sha256 = approve_audit()
+                self.assertEqual(review["owners"][CERTIFI_PATH], CERTIFI_DIST)
+                self.assertNotIn(CERTIFI_PATH, review["exceptions"])
                 with self.assertRaisesRegex(Refuse, "approved audit SHA-256"):
                     capture(host, OLD, root, version, root / "review.json", root / "base.json",
                             root / "live.json", destination, "0" * 64, root / "approvals.json")
+                entries[CERTIFI_PATH] = PRIVATE_KEY_MARKER.ljust(len(PUBLIC_CA))
+                with self.assertRaisesRegex(Refuse, "Certifi bundle bytes differ"):
+                    capture(host, OLD, root, version, root / "review.json", root / "base.json",
+                            root / "live.json", destination, audit_sha256, root / "approvals.json")
+                self.assertFalse(any(destination.iterdir()))
+                entries[CERTIFI_PATH] = PUBLIC_CA
                 entries["etc/test-policy"] = b"changed!"
                 with self.assertRaisesRegex(Refuse, "changed after"):
                     capture(host, OLD, root, version, root / "review.json", root / "base.json",
@@ -228,10 +280,42 @@ class RuntimeChecks(unittest.TestCase):
             with tarfile.open(destination / "overlay.tar") as overlay:
                 self.assertNotIn("config/secret", overlay.getnames())
                 self.assertIn("etc/test-policy", overlay.getnames())
+                self.assertEqual(overlay.extractfile(CERTIFI_PATH).read(), PUBLIC_CA)
             verify_source(host, OLD, receipt)
+            entries[CERTIFI_PATH] = PUBLIC_CA + PRIVATE_KEY_MARKER
+            with self.assertRaisesRegex(Refuse, "software bytes"):
+                verify_source(host, OLD, receipt)
+            entries[CERTIFI_PATH] = PUBLIC_CA
             entries["etc/test-policy"] = b"changed after review"
             with self.assertRaisesRegex(Refuse, "software bytes"):
                 verify_source(host, OLD, receipt)
+
+    def test_certifi_audit_refuses_private_mixed_unexpected_and_unattributed_pem(self):
+        cases = {
+            "private key": certifi_entries(PRIVATE_KEY_MARKER),
+            "mixed certificates and key": certifi_entries(PUBLIC_CA + PRIVATE_KEY_MARKER),
+            "unexpected text": certifi_entries(PUBLIC_CA + b"# unexpected local addition\n"),
+            "mismatched hash": certifi_entries(PUBLIC_CA, claimed=b"other bundle"),
+            "wrong package": certifi_entries(PUBLIC_CA, record_path=f"{SITE_PACKAGES}/other-1.dist-info/RECORD"),
+            "wrong installation root": certifi_entries(
+                PUBLIC_CA, record_path=f"opt/lib/site-packages/certifi-2026.11.20.dist-info/RECORD"),
+        }
+        with patch.multiple("runtime_capture", CERTIFI_SHA256=hashlib.sha256(PUBLIC_CA).hexdigest(),
+                            CERTIFI_BYTES=len(PUBLIC_CA)):
+            for scenario, entries in cases.items():
+                with self.subTest(scenario=scenario):
+                    entries[f"{SITE_PACKAGES}/other/local.pem"] = PUBLIC_CA
+
+                    @contextmanager
+                    def source(_identifier):
+                        yield io.BytesIO(tar_bytes(entries))
+
+                    host = Mock(export_container=source)
+                    host.run.return_value = "".join(f"C /{path}\n" for path in entries).encode()
+                    report = runtime_audit(host, OLD)
+                    self.assertIn(CERTIFI_PATH, report["exceptions"])
+                    self.assertIn(f"{SITE_PACKAGES}/other/local.pem", report["excluded"])
+                    self.assertNotIn("BEGIN PRIVATE KEY", json.dumps(report))
 
     def test_inventory_deduplicates_agreement_and_rejects_conflicts(self):
         with tempfile.TemporaryDirectory() as folder:

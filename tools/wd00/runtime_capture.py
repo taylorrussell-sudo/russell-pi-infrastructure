@@ -20,6 +20,11 @@ from images import verify_local
 FORBIDDEN = ("config", "data", "run", "var", "tmp", "root", "home", "proc", "sys", "dev",
              "media", "mnt", "backup", "etc/ssl/private", "etc/ssh", "etc/shadow", "etc/gshadow")
 PACKAGE = re.compile(r"(?:^|/)(?:site|dist)-packages/[^/]+\.dist-info/METADATA$")
+CERTIFI_BUNDLE = re.compile(r"(?:^|/)(?:site|dist)-packages/certifi/cacert\.pem$")
+CERTIFI_RELEASE = "2026.11.20"
+# certifi/cacert.pem from the SHA-256-verified PyPI wheel documented in the runbook.
+CERTIFI_SHA256 = "bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe00d1"
+CERTIFI_BYTES = 223646
 CHUNK = 1024 * 1024
 REVIEW_BYTES = re.compile(
     rb"-----BEGIN (?:[A-Z ]*PRIVATE KEY|OPENSSH PRIVATE KEY)-----"
@@ -37,13 +42,15 @@ def canonical(name):
     return name
 
 
-def software_path(name):
+def software_path(name, *, allow_certifi=False):
     name = canonical(name)
     p = PurePosixPath(name)
+    pem_parts = p.parts[:-1] if allow_certifi and CERTIFI_BUNDLE.search(name) else p.parts
     need(not any(name == item or name.startswith(item + "/") for item in FORBIDDEN)
+         and not any(part.lower().endswith(".pem") for part in pem_parts)
          and not p.name.startswith(".wh.") and not any(
              part in {".env", ".ssh", ".storage", ".netrc", ".aws", ".git-credentials", "__pycache__", "secrets.yaml"}
-             or part.endswith((".sqlite", ".db", ".db-wal", ".db-shm", ".key", ".pem", ".pyc"))
+             or part.endswith((".sqlite", ".db", ".db-wal", ".db-shm", ".key", ".pyc"))
              for part in p.parts), "A reviewed include is state, secret, volatile, or an unsafe path.")
     return name
 
@@ -154,7 +161,7 @@ def inspect_source(host, identifier, include, overlay=None, *, audit=None, appro
                 need(item.isfile() and item.size <= 16 * 1024 * 1024, "Unexpected distribution RECORD.")
                 contents = tree.extractfile(item).read()
                 root = PurePosixPath(name).parents[1]
-                owner = str(PurePosixPath(name).parent.name)
+                owner = str(PurePosixPath(name).parent)
                 for fields in csv.reader(io.StringIO(contents.decode())):
                     if len(fields) != 3:
                         continue
@@ -170,6 +177,8 @@ def inspect_source(host, identifier, include, overlay=None, *, audit=None, appro
                 key = name_key(headers["Name"])
                 need(key not in packages, "More than one installed distribution uses the same name.")
                 packages[key] = [headers["Version"], hashlib.sha256(data).hexdigest()]
+                if audit is not None and key == "certifi":
+                    audit["certifi_metadata"] = name
                 if name in include:
                     reader = io.BytesIO(data)
                 else:
@@ -211,6 +220,13 @@ def inspect_source(host, identifier, include, overlay=None, *, audit=None, appro
                     need({k: v for k, v in current.items() if k != "sha256"}
                          == {k: v for k, v in include[name].items() if k != "sha256"},
                          "Software metadata changed after the content audit.")
+                if CERTIFI_BUNDLE.search(name):
+                    need(item.isfile() and item.size == CERTIFI_BYTES,
+                         "Certifi bundle size or type differs from the pinned public artifact.")
+                    bundle = reader.read(CERTIFI_BYTES)
+                    need(hashlib.sha256(bundle).hexdigest() == CERTIFI_SHA256 and not REVIEW_BYTES.search(bundle),
+                         "Certifi bundle bytes differ from the pinned public artifact.")
+                    reader = io.BytesIO(bundle)
                 item.name = name
                 # Drop unrelated header data such as access timestamps and original path aliases.
                 item.pax_headers = {key: value for key, value in item.pax_headers.items()
@@ -235,9 +251,19 @@ def package_owners(records, payload):
         if exact and len(claims) == 1:
             owner, recorded = next(iter(claims.items()))
             encoded = "sha256=" + base64.urlsafe_b64encode(bytes.fromhex(exact)).decode().rstrip("=")
-            if recorded == encoded or not recorded and path.endswith(f"/{owner}/RECORD"):
+            if recorded == encoded or not recorded and path == f"{owner}/RECORD":
                 owners[path] = owner
     return owners
+
+
+def certifi_owner(path):
+    return str(PurePosixPath(path).parents[1] / f"certifi-{CERTIFI_RELEASE}.dist-info")
+
+
+def pinned_certifi(path, entry, owners, packages):
+    return (entry.get("sha256") == CERTIFI_SHA256 and not entry.get("attributes")
+            and owners.get(path) == certifi_owner(path)
+            and packages.get("certifi", [None])[0] == CERTIFI_RELEASE)
 
 
 def runtime_audit(host, identifier):
@@ -245,7 +271,7 @@ def runtime_audit(host, identifier):
     eligible, excluded = {}, {}
     for path, change in delta.items():
         try:
-            software_path(path)
+            software_path(path, allow_certifi=change != "D")
         except Refuse:
             excluded[path] = ("Package path requires separate review"
                               if re.search(r"(?:^|/)(?:site|dist)-packages/", path)
@@ -261,7 +287,11 @@ def runtime_audit(host, identifier):
     for path, change in eligible.items():
         entry = payload.get(path, {"deleted": True})
         reason = None
-        if entry.get("unsupported") or path in audit["flagged"]:
+        if CERTIFI_BUNDLE.search(path):
+            if (not pinned_certifi(path, entry, owners, packages) or path in audit["flagged"]
+                    or audit.get("certifi_metadata") != f"{certifi_owner(path)}/METADATA"):
+                reason = "Certifi bundle lacks exact public bytes or a matching installed Certifi RECORD"
+        elif entry.get("unsupported") or path in audit["flagged"]:
             reason = "Unsupported metadata or possible secret"
         elif path not in owners and not (path in parents and entry.get("type") == tarfile.DIRTYPE.decode()):
             reason = "No matching package RECORD; review bytes or deletion"
@@ -299,6 +329,11 @@ def capture(host, identifier, metadata, version, review_path, baseline_path, liv
     retained = set(review["payload"]) | set(review["deleted"])
     need(retained.isdisjoint(review["excluded"]) and retained | set(review["excluded"]) == set(delta),
          "Audit dispositions do not cover the complete runtime diff.")
+    for path in retained:
+        if CERTIFI_BUNDLE.search(path):
+            need(delta[path] != "D" and path not in review["exceptions"]
+                 and pinned_certifi(path, review["payload"][path], review["owners"], review["packages"]),
+                 "Only the pinned public Certifi bundle with a matching installed RECORD may be captured.")
     check_only = {}
     for path, decision in approvals.items():
         entry = review["payload"].get(path, {"deleted": True})
@@ -313,7 +348,7 @@ def capture(host, identifier, metadata, version, review_path, baseline_path, liv
                 check_only[path] = entry
         else:
             need(not entry.get("unsupported"), "Unsupported software needs an explicit alternative before capture.")
-    selected = {software_path(path) for path in retained}
+    selected = {software_path(path, allow_certifi=True) for path in retained}
     copied = {path: review["payload"][path] for path in selected if delta[path] != "D"}
     deleted = sorted(path for path in selected if delta[path] == "D")
     need(copied or deleted, "There is no approved software delta to capture.")
