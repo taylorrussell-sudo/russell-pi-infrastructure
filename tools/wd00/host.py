@@ -1,4 +1,5 @@
 """Constrained adapters for existing host utilities."""
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import stat
 import subprocess
 import time
+from threading import Timer
 from urllib import request, error
 from urllib.parse import urlsplit
 
@@ -27,7 +29,7 @@ class Host:
             self.environment.pop(name, None)
         self.environment["LC_ALL"] = "C"
 
-    def run(self, executable, *args, timeout=600):
+    def run(self, executable, *args, timeout=600, environment=None, pass_fds=()):
         command = [executable, *map(str, args)]
         if executable == "docker":
             command.insert(1, self.endpoint)
@@ -36,7 +38,8 @@ class Host:
             need(timeout > 0, "Candidate decision deadline passed. Select rollback.")
         try:
             return subprocess.run(command, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                  env=self.environment, timeout=timeout).stdout
+                                  env=self.environment if environment is None else environment,
+                                  pass_fds=pass_fds, timeout=timeout).stdout
         except subprocess.TimeoutExpired:
             raise Refuse(f"{executable} timed out at its {timeout:.1f}s limit.") from None
         except (OSError, subprocess.SubprocessError):
@@ -170,6 +173,25 @@ class Host:
         need(info.get("version") == version and info.get("state") == "RUNNING"
              and info.get("safe_mode") is False and info.get("recovery_mode") is False,
              "Core API did not report the expected release in normal RUNNING state.")
+
+    @contextmanager
+    def export_container(self, identifier):
+        timeout = 900 if self.deadline is None else min(900, self.deadline - time.monotonic())
+        need(timeout > 0, "Candidate decision deadline passed. Select rollback.")
+        command = ["docker", self.endpoint, "container", "export", identifier]
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env=self.environment) as child:
+            timer = Timer(timeout, child.kill)
+            timer.start()
+            try:
+                yield child.stdout
+                while child.stdout.read(1024 * 1024):
+                    pass
+                need(child.wait(timeout=5) == 0, "Read-only software inventory failed or timed out.")
+            finally:
+                timer.cancel()
+                if child.poll() is None:
+                    child.kill()
 
     def diff(self, container_id):
         rows = self.run("docker", "container", "diff", container_id, timeout=30).splitlines()

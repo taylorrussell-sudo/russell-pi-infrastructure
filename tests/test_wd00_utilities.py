@@ -47,11 +47,24 @@ class UtilitySmoke(unittest.TestCase):
             site = {"dropin": str(dropin), "system_archive": "/raspberry-pi-system/wd00"}
             atomic_json(root / "site.json", site)
             atomic_json(root / "enrollment.json", {"fixture": True})
-            atomic_json(root / "receipt-A.json", {"image_snapshot": "e" * 64})
+            media = {"mount": "/example/disconnected-usb", "repository": "d" * 64,
+                     "uuid": "fixture-uuid", "serial": "fixture-serial"}
+            software = {**media, "snapshot": "e" * 64, "offline": {"frontend": True}}
+            atomic_json(root / "receipt-A.json", {"image_media": software})
+            atomic_json(root / "removable.json", media)
+            atomic_json(root / "transaction.json", {"plan": {"run": "fixture"}, "phase": "prepared",
+                                                    "image_media": software})
+            support = root / "fixture/support"
+            support.mkdir(parents=True)
+            for name in ("original", "rollback", "final", "candidate"):
+                path = support / f"{name}.compose.yaml"
+                path.write_text("fixture")
+                path.chmod(0o600)
             (root / "large-image.tar").write_text("excluded")
             with patch("deployment.TOOL", tool):
                 digest = export_system(root, host, site)
             self.assertFalse((root / "system-export/large-image.tar").exists())
+            self.assertTrue((root / "system-export/removable.json").is_file())
             stage = root / "random-tmp-44bb"
             stage.mkdir()
             ha = stage / "home-assistant"
@@ -85,6 +98,10 @@ class UtilitySmoke(unittest.TestCase):
             self.assertEqual((restore / "docker/compose.yaml").read_text(), "synthetic")
             proof = verify_system(root, host, site, receipt)
             self.assertEqual(proof["revision"], "a" * 40)
+            from runtime_capture import comparable
+
+            self.assertEqual(json.loads((root / "system-proof.json").read_text())["removable"],
+                             comparable(software))
 
     def test_encrypted_checkpoint_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:

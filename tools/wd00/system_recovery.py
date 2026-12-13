@@ -7,7 +7,7 @@ import stat
 import tempfile
 import time
 
-from artifacts import atomic_bytes, atomic_json, hash_file, json_file, need, private_file, tree_hash
+from artifacts import atomic_bytes, atomic_json, hash_file, json_file, need, private_dir, private_file, tree_hash
 from deployment import exchange
 from snapshots import SYSTEM, discover, system_path
 
@@ -33,8 +33,10 @@ def install_program(host, source, revision, target):
 
 
 def verify_program(program):
+    program = private_dir(program)
     receipt = json_file(private_file(program / "revision.json"))
     need(re.fullmatch(r"[0-9a-f]{40}", receipt["revision"])
+         and {entry.name for entry in program.iterdir()} == set(receipt["files"]) | {"revision.json"}
          and "wd00.py" in receipt["files"] and all(
              re.fullmatch(r"[a-z][a-z0-9_]*\.py", name)
              and hash_file(private_file(program / name)) == digest
@@ -57,7 +59,7 @@ def export_system(root, host, site):
         "site.json": root / "site.json", "backup.conf": saved,
         "enrollment.json": root / "enrollment.json",
     }
-    for name in ("backup-unit.txt", "backup-timer.txt"):
+    for name in ("backup-unit.txt", "backup-timer.txt", "removable.json"):
         if (root / name).exists():
             sources[name] = root / name
     if (root / "transaction.json").exists():
@@ -127,9 +129,58 @@ def verify_system(root, host, site, receipt, *, snapshot=None, restore_timeout=1
         need(data == verify_program(root / "program"), "Restored utility differs from the enrolled revision.")
         state = json_file(restored / "transaction.json") if (restored / "transaction.json").is_file() else {}
         site_hash = hash_file(restored / "site.json")
-    atomic_json(root / "system-proof.json", {"snapshot": source, "system": receipt["system"],
-                                            "revision": data["revision"], "site": site_hash,
-                                            "transaction": [state.get("plan", {}).get("run"), state.get("phase")]})
+        removable = json_file(private_file(restored / "removable.json")) if state.get("image_media", {}).get("offline") else None
+    proof = {"snapshot": source, "system": receipt["system"], "revision": data["revision"], "site": site_hash,
+             "transaction": [state.get("plan", {}).get("run"), state.get("phase")]}
+    if state.get("image_media", {}).get("offline"):
+        from runtime_capture import comparable
+
+        stored = state["image_media"]
+        need(all(removable[key] == stored[key] for key in ("uuid", "serial", "repository")),
+             "The System export does not pair the verified removable device with its receipt.")
+        proof["removable"] = comparable(stored)
+    atomic_json(root / "system-proof.json", proof)
     if progress:
         progress(f"System restore and content verification completed in {time.monotonic() - began:.1f}s")
     return {"snapshot": source, "revision": data["revision"]}
+
+
+def switch_program(host, root, expected, revision, *, source=None):
+    """Stage and atomically exchange program directories, retaining the old executable."""
+    active, inactive = root / "program", root / "program-inactive"
+    current = verify_program(active)
+    need(re.fullmatch(r"[0-9a-f]{40}", expected) and re.fullmatch(r"[0-9a-f]{40}", revision)
+         and expected != revision, "Pass the two exact distinct reviewed revisions.")
+    parked = verify_program(inactive)["revision"] if inactive.exists() else None
+    if current["revision"] == revision:
+        need(parked == expected, "Previous installation is unavailable.")
+        return {"active": revision, "retained": expected}
+    need(current["revision"] == expected, "Installed source does not match the expected revision.")
+    if source is not None:
+        proof = json_file(private_file(root / "system-proof.json"))
+        need(proof["revision"] == expected and proof["site"] == hash_file(root / "site.json"),
+             "Verify System recovery for the currently installed utility first.")
+    if parked != revision:
+        history = root / "program-history"
+        history.mkdir(mode=0o700, exist_ok=True)
+        private_dir(history)
+        if parked:
+            target = history / parked
+            need(not target.exists(), "The inactive program conflicts with a historical revision.")
+            os.rename(inactive, target)
+            host.run("sync", "-f", root, timeout=30)
+        retained = history / revision
+        if retained.exists():
+            need(verify_program(retained)["revision"] == revision, "Historical program hash verification failed.")
+            os.rename(retained, inactive)
+        else:
+            need(source is not None, "The requested historical installation is unavailable.")
+            install_program(host, source, revision, inactive)
+        host.run("sync", "-f", root, timeout=30)
+    need(verify_program(inactive)["revision"] == revision, "The retained installation differs from the selected revision.")
+    host.run("python3", inactive / "wd00.py", "--help", timeout=20)
+    exchange(active, inactive)
+    host.run("sync", "-f", root, timeout=30)
+    need(verify_program(active)["revision"] == revision and verify_program(inactive)["revision"] == expected,
+         "Installed or retained program failed post-switch verification.")
+    return {"active": revision, "retained": expected}
