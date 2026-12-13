@@ -1,20 +1,32 @@
 """Capture only explicitly reviewed software bytes for a disposable image build."""
 from email.parser import BytesHeaderParser
+import base64
+import csv
 import gzip
 import io
 import hashlib
 import json
+import os
+import posixpath
 from pathlib import Path, PurePosixPath
 import re
 import tarfile
+import tempfile
 
-from artifacts import OCI, Refuse, atomic_json, hash_file, json_file, need, private_dir, private_file, verify_oci
+from artifacts import HEX, OCI, Refuse, atomic_json, hash_file, json_file, need, private_dir, private_file, verify_oci
 from images import verify_local
 
 # Primary state, host/system secrets, process files and caches never belong in this layer.
 FORBIDDEN = ("config", "data", "run", "var", "tmp", "root", "home", "proc", "sys", "dev",
              "media", "mnt", "backup", "etc/ssl/private", "etc/ssh", "etc/shadow", "etc/gshadow")
 PACKAGE = re.compile(r"(?:^|/)(?:site|dist)-packages/[^/]+\.dist-info/METADATA$")
+CHUNK = 1024 * 1024
+REVIEW_BYTES = re.compile(
+    rb"-----BEGIN (?:[A-Z ]*PRIVATE KEY|OPENSSH PRIVATE KEY)-----"
+    rb"|(?:password|access[_-]?token|client[_-]?secret|api[_-]?key)\s*[:=]\s*[\"'][A-Za-z0-9/+_.=-]{16,}[\"']"
+    rb"|(?:gh[pousr]_[A-Za-z0-9]{30,}|AKIA[A-Z0-9]{16})", re.I)
+SMOKE_IMPORTS = ("homeassistant", "ha_mcp", "mcp", "hyundai_kia_connect_api",
+                 "lennoxs30api", "uvicorn", "starlette", "authlib")
 
 
 def canonical(name):
@@ -30,7 +42,7 @@ def software_path(name):
     p = PurePosixPath(name)
     need(not any(name == item or name.startswith(item + "/") for item in FORBIDDEN)
          and not p.name.startswith(".wh.") and not any(
-             part in {".env", ".ssh", ".storage", "__pycache__", "secrets.yaml"}
+             part in {".env", ".ssh", ".storage", ".netrc", ".aws", ".git-credentials", "__pycache__", "secrets.yaml"}
              or part.endswith((".sqlite", ".db", ".db-wal", ".db-shm", ".key", ".pem", ".pyc"))
              for part in p.parts), "A reviewed include is state, secret, volatile, or an unsafe path.")
     return name
@@ -46,19 +58,6 @@ def changed(host, identifier):
     return result
 
 
-def draft_review(delta):
-    include, exclude = [], {}
-    for path in sorted(delta):
-        try:
-            software_path(path)
-        except Refuse:
-            exclude[path] = "State, secret, volatile, or unsupported path. Verify this disposition."
-        else:
-            include.append(path)
-    return {"changes": delta, "include": include, "exclude": exclude, "reviewed_no_secrets": False,
-            "smoke_imports": ["homeassistant", "uvicorn", "starlette", "authlib"]}
-
-
 def name_key(name):
     return re.sub(r"[-_.]+", "-", name).lower()
 
@@ -69,9 +68,14 @@ def package_file(path):
         records = [(row["metadata"]["name"], row["metadata"]["version"]) for row in value["installed"]]
     else:
         records = list(value.items())
-    result = {name_key(name): version for name, version in records}
-    need(len(records) == len(result) and all(isinstance(v, str) and v for v in result.values()),
-         "Review duplicate or invalid distribution inventory entries.")
+    result = {}
+    for name, version in records:
+        values = version if isinstance(version, list) else [version]
+        need(values and all(isinstance(v, str) and v.strip() == v and v for v in values)
+             and len(set(values)) == 1, "Package inventory contains conflicting or invalid versions.")
+        key = name_key(name)
+        need(key and key not in result, "Package inventory contains duplicate normalized names.")
+        result[key] = values[0]
     return result
 
 
@@ -107,13 +111,57 @@ class HashReader:
         return data
 
 
-def inspect_source(host, identifier, include, overlay=None):
+def audited_reader(stream, expected=None):
+    """When copying, check each exact chunk before it can reach persistent staging."""
+    pending = b""
+    for index, chunk in enumerate(iter(lambda: stream.read(CHUNK), b"")):
+        digest = hashlib.sha256(chunk).hexdigest()
+        if expected is not None:
+            need(index < len(expected) and expected[index] == digest,
+                 "Software bytes changed after the content audit.")
+        suspicious = bool(REVIEW_BYTES.search(pending + chunk))
+        yield chunk, digest, suspicious
+        pending = chunk[-512:]
+
+
+class ReviewedReader:
+    def __init__(self, stream, expected):
+        self.chunks = audited_reader(stream, expected)
+        self.buffer = bytearray()
+        self.digest = hashlib.sha256()
+
+    def read(self, size):
+        while len(self.buffer) < size:
+            item = next(self.chunks, None)
+            if item is None:
+                break
+            self.buffer.extend(item[0])
+        data = bytes(self.buffer[:size])
+        del self.buffer[:size]
+        self.digest.update(data)
+        return data
+
+
+def inspect_source(host, identifier, include, overlay=None, *, audit=None, approved=None, check_only=()):
     payload, packages = {}, {}
     with host.export_container(identifier) as source, tarfile.open(fileobj=source, mode="r|*") as tree:
         for item in tree:
             if item.name in (".", "./", "/"):
                 continue
             name = canonical(item.name)
+            reader = None
+            if audit is not None and name.endswith("/RECORD") and PACKAGE.search(name[:-6] + "METADATA"):
+                need(item.isfile() and item.size <= 16 * 1024 * 1024, "Unexpected distribution RECORD.")
+                contents = tree.extractfile(item).read()
+                root = PurePosixPath(name).parents[1]
+                owner = str(PurePosixPath(name).parent.name)
+                for fields in csv.reader(io.StringIO(contents.decode())):
+                    if len(fields) != 3:
+                        continue
+                    path = posixpath.normpath(str(root / fields[0]))
+                    if path in include and (fields[1].startswith("sha256=") or path == name):
+                        audit["records"].setdefault(path, {})[owner] = fields[1]
+                reader = io.BytesIO(contents)
             if PACKAGE.search(name):
                 need(item.isfile() and item.size <= 8 * 1024 * 1024, "Unexpected package metadata entry.")
                 data = tree.extractfile(item).read()
@@ -127,20 +175,48 @@ def inspect_source(host, identifier, include, overlay=None):
                 else:
                     continue
             elif name in include:
-                reader = tree.extractfile(item) if item.isfile() else None
+                if reader is None and item.isfile():
+                    reader = tree.extractfile(item)
             else:
                 continue
             need(name not in payload, "Duplicate approved path in source filesystem.")
-            if overlay is None:
-                payload[name] = file_record(item, reader, name)
+            if audit is not None and not item.isfile():
+                try:
+                    payload[name] = file_record(item, None, name)
+                except Refuse:
+                    payload[name] = {"unsupported": True, "type": item.type.hex(), "link": item.linkname}
+                if payload[name].get("attributes"):
+                    audit["flagged"].add(name)
+            elif audit is not None:
+                chunks, suspicious = [], False
+                digest = hashlib.sha256()
+                for data, checksum, flagged in audited_reader(reader):
+                    chunks.append(checksum)
+                    digest.update(data)
+                    suspicious |= flagged
+                payload[name] = file_record(item, io.BytesIO(), name)
+                payload[name]["sha256"] = digest.hexdigest()
+                audit["chunks"][name] = chunks
+                if suspicious or any(payload[name]["attributes"].values()):
+                    audit["flagged"].add(name)
+            elif overlay is None or name in check_only:
+                if isinstance(include, dict) and include[name].get("unsupported"):
+                    payload[name] = {"unsupported": True, "type": item.type.hex(), "link": item.linkname}
+                else:
+                    payload[name] = file_record(item, reader, name)
             else:
                 record = file_record(item, None, name) if not item.isfile() else None
+                if approved is not None:
+                    current = record if record is not None else file_record(item, io.BytesIO(), name)
+                    need({k: v for k, v in current.items() if k != "sha256"}
+                         == {k: v for k, v in include[name].items() if k != "sha256"},
+                         "Software metadata changed after the content audit.")
                 item.name = name
                 # Drop unrelated header data such as access timestamps and original path aliases.
                 item.pax_headers = {key: value for key, value in item.pax_headers.items()
                                     if key.startswith(("SCHILY.xattr.", "SCHILY.acl.", "LIBARCHIVE.xattr."))}
                 if item.isfile():
-                    hashed = HashReader(reader)
+                    hashed = ReviewedReader(reader, approved[name]) if approved is not None else HashReader(reader)
                     overlay.addfile(item, hashed)
                     payload[name] = {"type": item.type.decode(), "mode": item.mode, "uid": item.uid, "gid": item.gid,
                                      "link": item.linkname, "attributes": item.pax_headers,
@@ -152,7 +228,54 @@ def inspect_source(host, identifier, include, overlay=None):
     return payload, packages
 
 
-def capture(host, identifier, metadata, version, review_path, baseline_path, live_path, destination):
+def package_owners(records, payload):
+    owners = {}
+    for path, claims in records.items():
+        exact = payload.get(path, {}).get("sha256")
+        if exact and len(claims) == 1:
+            owner, recorded = next(iter(claims.items()))
+            encoded = "sha256=" + base64.urlsafe_b64encode(bytes.fromhex(exact)).decode().rstrip("=")
+            if recorded == encoded or not recorded and path.endswith(f"/{owner}/RECORD"):
+                owners[path] = owner
+    return owners
+
+
+def runtime_audit(host, identifier):
+    delta = changed(host, identifier)
+    eligible, excluded = {}, {}
+    for path, change in delta.items():
+        try:
+            software_path(path)
+        except Refuse:
+            excluded[path] = ("Package path requires separate review"
+                              if re.search(r"(?:^|/)(?:site|dist)-packages/", path)
+                              and "__pycache__" not in PurePosixPath(path).parts and not path.endswith(".pyc")
+                              else "Known state, volatile path, or credential store")
+        else:
+            eligible[path] = change
+    audit = {"records": {}, "chunks": {}, "flagged": set()}
+    payload, packages = inspect_source(host, identifier, {p for p in eligible if delta[p] != "D"}, audit=audit)
+    owners = package_owners(audit["records"], payload)
+    parents = {str(directory) for path in owners for directory in PurePosixPath(path).parents}
+    exceptions = {}
+    for path, change in eligible.items():
+        entry = payload.get(path, {"deleted": True})
+        reason = None
+        if entry.get("unsupported") or path in audit["flagged"]:
+            reason = "Unsupported metadata or possible secret"
+        elif path not in owners and not (path in parents and entry.get("type") == tarfile.DIRTYPE.decode()):
+            reason = "No matching package RECORD; review bytes or deletion"
+        if reason:
+            exceptions[path] = {"reason": reason, "fingerprint": comparable([path, change, entry])}
+    need(changed(host, identifier) == delta, "The source changed while software was audited.")
+    return {"format": 2, "source": identifier, "changes": delta, "excluded": excluded,
+            "payload": payload, "deleted": sorted(path for path in eligible if delta[path] == "D"),
+            "owners": owners, "exceptions": exceptions, "chunks": audit["chunks"],
+            "packages": packages}
+
+
+def capture(host, identifier, metadata, version, review_path, baseline_path, live_path, destination,
+            audit_sha256, approvals_path=None):
     info = host.container(identifier)
     raw = verify_oci(metadata, version)
     need(info["Image"] in ["sha256:" + digest for digest in OCI[version]],
@@ -161,24 +284,37 @@ def capture(host, identifier, metadata, version, review_path, baseline_path, liv
                                       "manifest": raw["manifest"], "version": version,
                                       "layers": raw["diff_ids"]},
                  identity=info["Image"], descriptor=(info.get("ImageManifestDescriptor") or {}).get("digest"))
-    review = json_file(private_file(review_path))
-    need(review.get("reviewed_no_secrets") is True, "Review the exact software bytes for secrets before capture.")
+    audited = private_file(review_path).read_bytes()
+    need(re.fullmatch(HEX, audit_sha256) and hashlib.sha256(audited).hexdigest() == audit_sha256,
+         "The approved audit SHA-256 differs from the exact private report.")
+    review = json.loads(audited)
+    need(review.get("format") == 2 and review.get("source") == identifier,
+         "Create a fingerprinted runtime audit for this source first.")
     delta = changed(host, identifier)
     need(review["changes"] == delta, "The reviewed diff differs from the current source.")
-    imports = review["smoke_imports"]
-    need("homeassistant" in imports and all(re.fullmatch(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*", name)
-                                            for name in imports),
-         "Specify reviewed Python import names for native qualification.")
-    selected = [software_path(path) for path in review["include"]]
-    excluded = {canonical(path): reason for path, reason in review["exclude"].items()}
-    need(len(set(selected)) == len(selected) and not set(selected).intersection(excluded)
-         and set(selected).union(excluded) == set(delta)
-         and all(isinstance(reason, str) and reason.strip() for reason in excluded.values()),
-         "Give every changed path an explicit, nonoverlapping software or exclusion disposition.")
-    need(all(not re.search(r"(?:^|/)(?:site|dist)-packages/", name)
-             or "__pycache__" in PurePosixPath(name).parts or name.endswith(".pyc")
-             for name in excluded), "Installed package changes cannot be excluded except regenerated bytecode.")
-    copied = sorted(path for path in selected if delta[path] != "D")
+    need("Package path requires separate review" not in review["excluded"].values(),
+         "A protected package path requires separate review before capture.")
+    approvals = json_file(private_file(approvals_path)) if approvals_path else {}
+    need(set(approvals) == set(review["exceptions"]), "Resolve each private audit exception by exact fingerprint.")
+    retained = set(review["payload"]) | set(review["deleted"])
+    need(retained.isdisjoint(review["excluded"]) and retained | set(review["excluded"]) == set(delta),
+         "Audit dispositions do not cover the complete runtime diff.")
+    check_only = {}
+    for path, decision in approvals.items():
+        entry = review["payload"].get(path, {"deleted": True})
+        need(decision["fingerprint"] == review["exceptions"][path]["fingerprint"]
+             == comparable([path, delta[path], entry]) and decision["reason"].strip()
+             and decision["action"] in ("include", "exclude"), "An exception approval differs from the audited bytes.")
+        if decision["action"] == "exclude":
+            need(not re.search(r"(?:^|/)(?:site|dist)-packages/", path),
+                 "An installed package change cannot be manually excluded.")
+            retained.remove(path)
+            if path in review["payload"]:
+                check_only[path] = entry
+        else:
+            need(not entry.get("unsupported"), "Unsupported software needs an explicit alternative before capture.")
+    selected = {software_path(path) for path in retained}
+    copied = {path: review["payload"][path] for path in selected if delta[path] != "D"}
     deleted = sorted(path for path in selected if delta[path] == "D")
     need(copied or deleted, "There is no approved software delta to capture.")
     need(all(not PurePosixPath(path).is_relative_to(m["Destination"].lstrip("/"))
@@ -191,24 +327,31 @@ def capture(host, identifier, metadata, version, review_path, baseline_path, liv
               "removed": len(before.keys() - live.keys())}
     destination = private_dir(destination)
     need(not any(destination.iterdir()), "Capture needs an empty owner-only build context.")
-    tar_path = destination / "overlay.tar"
-    with tarfile.open(tar_path, "x", format=tarfile.PAX_FORMAT) as overlay:
-        payload, packages = inspect_source(host, identifier, copied, overlay)
-    need({key: data[0] for key, data in packages.items()} == live,
-         "Captured installed distributions differ from the complete private live inventory.")
-    need(changed(host, identifier) == delta, "The source changed while software was captured.")
     base = json_file(metadata / "config.json")
-    receipt = {"format": 1, "source": identifier, "version": version, "base": raw["image"],
-               "base_layers": raw["diff_ids"], "launch": comparable(base["config"]),
-               "diff": comparable(delta), "payload": payload, "deleted": deleted,
-               "packages": comparable(packages), "smoke_imports": imports, "counts": counts,
-               "overlay_sha256": hash_file(tar_path)}
-    atomic_json(destination / "runtime.json", receipt)
-    # The offline builder must attest the local base alias selected in FROM before use.
-    removal = 'RUN ' + json.dumps(["/bin/rm", "-rf", "--", *("/" + p for p in deleted)]) + "\n" if deleted else ""
-    (destination / "Dockerfile").write_text("ARG WD00_BASE\nFROM ${WD00_BASE}\n" + removal +
-                                            ("ADD overlay.tar /\n" if copied else ""))
-    (destination / ".dockerignore").write_text("*\n!Dockerfile\n!overlay.tar\n")
+    with tempfile.TemporaryDirectory(prefix=".capture-", dir=destination.parent) as directory:
+        stage = Path(directory)
+        tar_path = stage / "overlay.tar"
+        with tarfile.open(tar_path, "x", format=tarfile.PAX_FORMAT) as overlay:
+            payload, packages = inspect_source(host, identifier, copied | check_only, overlay,
+                                               approved=review["chunks"], check_only=check_only)
+        need(payload == copied | check_only and packages == review["packages"],
+             "Software bytes, metadata or package inventory changed after the content audit.")
+        need({key: data[0] for key, data in packages.items()} == live,
+             "Captured installed distributions differ from the complete private live inventory.")
+        need(changed(host, identifier) == delta, "The source changed while software was captured.")
+        receipt = {"format": 1, "source": identifier, "version": version, "base": raw["image"],
+                   "base_layers": raw["diff_ids"], "launch": comparable(base["config"]),
+                   "diff": comparable(delta), "payload": copied, "deleted": deleted, "excluded": check_only,
+                   "packages": comparable(packages), "smoke_imports": SMOKE_IMPORTS, "counts": counts,
+                   "overlay_sha256": hash_file(tar_path), "audit": audit_sha256}
+        atomic_json(stage / "runtime.json", receipt)
+        removal = 'RUN ' + json.dumps(["/bin/rm", "-rf", "--", *("/" + p for p in deleted)]) + "\n" if deleted else ""
+        (stage / "Dockerfile").write_text("ARG WD00_BASE\nFROM ${WD00_BASE}\n" + removal +
+                                        ("ADD overlay.tar /\n" if copied else ""))
+        (stage / ".dockerignore").write_text("*\n!Dockerfile\n!overlay.tar\n")
+        host.run("sync", "-f", stage, timeout=120)
+        os.replace(stage, destination)
+        host.run("sync", "-f", destination.parent, timeout=120)
     return counts
 
 
@@ -216,8 +359,9 @@ def verify_source(host, identifier, receipt):
     need(receipt["format"] == 1 and identifier == receipt["source"]
          and comparable(changed(host, identifier)) == receipt["diff"],
          "Current runtime delta differs from the captured source.")
-    payload, packages = inspect_source(host, identifier, receipt["payload"])
-    need(payload == receipt["payload"] and comparable(packages) == receipt["packages"],
+    expected = receipt["payload"] | receipt.get("excluded", {})
+    payload, packages = inspect_source(host, identifier, expected)
+    need(payload == expected and comparable(packages) == receipt["packages"],
          "Current software bytes or installed distributions changed after capture.")
 
 

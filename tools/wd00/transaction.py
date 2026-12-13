@@ -17,7 +17,7 @@ from deployment import Deployment, exchange
 from snapshots import discover
 from images import import_archive, is_digest, pin, verify_archive, verify_local
 from removable import free_bytes, read_enrollment, repository, require_room
-from runtime_capture import comparable, verify_image_delta, verify_source
+from runtime_capture import SMOKE_IMPORTS, comparable, verify_image_delta, verify_source
 
 
 @contextmanager
@@ -276,12 +276,31 @@ class Transaction:
         need(hash_file(path) == digest, "Runtime capture receipt differs from the plan.")
         receipt = json_file(path)
         original = self.state["selections"]["original"]
-        need(receipt["source"] == self.plan["from"]["id"] and receipt["base"] == original["pin"]["config"]
+        need(re.fullmatch(HEX, receipt.get("audit", "")) and receipt["source"] == self.plan["from"]["id"]
+             and receipt["base"] == original["pin"]["config"]
              and receipt["base_layers"] == original["pin"]["layers"],
              "Runtime capture is not tied to the exact approved baseline.")
         return receipt
 
-    def removable_archive(self, key):
+    def measure_runtime(self):
+        self.phase("prepared")
+        began = time.monotonic()
+        verify_source(self.host, self.plan["from"]["id"], self.runtime_receipt())
+        elapsed = round(time.monotonic() - began, 1)
+        self.write(runtime_verify_seconds=elapsed)
+        return elapsed
+
+    def runtime_budget(self):
+        measured = self.state.get("runtime_verify_seconds")
+        need(type(measured) in (int, float) and 0 <= measured,
+             "Measure exact software replay before stopping Core. An unbounded replay cannot be authorized.")
+        limit = max(30, 2 * measured + 15)
+        span = self.plan["window_seconds"] - self.plan["reserve_seconds"]
+        need(limit <= 900 and limit + self.plan["stop_grace"] + 60 < span,
+             "No room for stop and exact software verification before the rollback reserve.")
+        return limit
+
+    def removable_archive(self, key, *, timeout=3600):
         self.phase("prepared")
         need(self.plan.get("image_store") == "removable", "This transaction uses the existing cloud image workflow.")
         record = read_enrollment(self.root)
@@ -297,7 +316,7 @@ class Transaction:
         if capture:
             verify_image_delta(archive, capture)
         with repository(self.root, self.host, record, key) as (repo, identifier):
-            snapshot = repo.backup(source, f"wd00-{self.plan['run']}-image", info["bytes"] + 65536)
+            snapshot = repo.backup(source, f"wd00-{self.plan['run']}-image", info["bytes"] + 65536, timeout=timeout)
             receipt = {"repository": identifier, "uuid": record["uuid"], "serial": record["serial"],
                        "snapshot": snapshot, "source": str(source), "image": info}
         self.write(image_media=receipt)
@@ -316,7 +335,8 @@ class Transaction:
              and proof.get("repository") == receipt["repository"] and proof.get("snapshot") == receipt["snapshot"]
              and proof.get("archive") == receipt["image"]["sha256"]
              and proof.get("image") in expected["pin"]["ids"]
-             and proof.get("native_pages") == 16384 and proof.get("frontend") is True,
+             and proof.get("native_pages") == 16384 and proof.get("frontend") is True
+             and (not self.plan.get("runtime_capture") or proof.get("dependency_smoke") == list(SMOKE_IMPORTS)),
              "Verify exact removable restore and native offline boot before freezing.")
         return {"image_media": receipt}
 
@@ -328,7 +348,7 @@ class Transaction:
         verify_local(self.host, image, expected, identity=image)
         capture = self.runtime_receipt()
         if capture:
-            verify_source(self.host, self.plan["from"]["id"], capture)
+            self.measure_runtime()
         if self.plan.get("image_store") == "removable":
             _, details = self.host.image_details(image)
             size = details["Size"]
@@ -379,6 +399,8 @@ class Transaction:
         self.phase("prepared", "freezing")
         self.software_evidence()
         if self.plan.get("image_store") == "removable":
+            if self.plan.get("runtime_capture"):
+                self.runtime_budget()
             proof_path = self.root / "system-proof.json"
             need(proof_path.is_file(), "Verify the removable receipt from encrypted System recovery before freezing.")
             proof = json_file(private_file(proof_path))
@@ -412,7 +434,7 @@ class Transaction:
         self.host.no_writers((self.from_dir, self.to_dir))
         return old
 
-    def seal(self):
+    def seal(self, progress=None):
         self.phase("frozen")
         self.budget()
         old = self.stopped()
@@ -421,7 +443,20 @@ class Transaction:
              and (self.plan["writable_layer"] != "clean" or changes == 0),
              "Stopped writable-layer diff differs from the reviewed baseline.")
         if self.plan.get("image_store") == "removable" and self.plan["writable_layer"] == "captured":
-            verify_source(self.host, old["Id"], self.runtime_receipt())
+            began = time.monotonic()
+            limit = self.runtime_budget()
+            before = self.host.deadline
+            self.host.deadline = min(before, began + limit)
+            try:
+                verify_source(self.host, old["Id"], self.runtime_receipt())
+                need(time.monotonic() <= self.host.deadline, "Exact stopped software check exceeded its deadline.")
+            except Refuse:
+                raise Refuse("Stopped software bytes or metadata could not be proved within the limit. Select rollback.") from None
+            finally:
+                self.host.deadline = before
+                if progress:
+                    progress(f"Stopped software verification took {time.monotonic() - began:.1f}s (limit {limit:.1f}s)")
+            self.write(runtime_stopped_seconds=round(time.monotonic() - began, 1))
         role = self.plan["from"]["role"]
         target = self.run / "checkpoint"
         support = private_dir(self.run / "support")

@@ -7,7 +7,7 @@ import stat
 import tempfile
 import time
 
-from artifacts import atomic_bytes, atomic_json, hash_file, json_file, need, private_file, tree_hash
+from artifacts import atomic_bytes, atomic_json, hash_file, json_file, need, private_dir, private_file, tree_hash
 from deployment import exchange
 from snapshots import SYSTEM, discover, system_path
 
@@ -33,8 +33,10 @@ def install_program(host, source, revision, target):
 
 
 def verify_program(program):
+    program = private_dir(program)
     receipt = json_file(private_file(program / "revision.json"))
     need(re.fullmatch(r"[0-9a-f]{40}", receipt["revision"])
+         and {entry.name for entry in program.iterdir()} == set(receipt["files"]) | {"revision.json"}
          and "wd00.py" in receipt["files"] and all(
              re.fullmatch(r"[a-z][a-z0-9_]*\.py", name)
              and hash_file(private_file(program / name)) == digest
@@ -149,19 +151,36 @@ def switch_program(host, root, expected, revision, *, source=None):
     current = verify_program(active)
     need(re.fullmatch(r"[0-9a-f]{40}", expected) and re.fullmatch(r"[0-9a-f]{40}", revision)
          and expected != revision, "Pass the two exact distinct reviewed revisions.")
+    parked = verify_program(inactive)["revision"] if inactive.exists() else None
     if current["revision"] == revision:
-        need(verify_program(inactive)["revision"] == expected, "Previous installation is unavailable.")
+        need(parked == expected, "Previous installation is unavailable.")
         return {"active": revision, "retained": expected}
     need(current["revision"] == expected, "Installed source does not match the expected revision.")
     if source is not None:
         proof = json_file(private_file(root / "system-proof.json"))
         need(proof["revision"] == expected and proof["site"] == hash_file(root / "site.json"),
              "Verify System recovery for the currently installed utility first.")
-        if not inactive.exists():
+    if parked != revision:
+        history = root / "program-history"
+        history.mkdir(mode=0o700, exist_ok=True)
+        private_dir(history)
+        if parked:
+            target = history / parked
+            need(not target.exists(), "The inactive program conflicts with a historical revision.")
+            os.rename(inactive, target)
+            host.run("sync", "-f", root, timeout=30)
+        retained = history / revision
+        if retained.exists():
+            need(verify_program(retained)["revision"] == revision, "Historical program hash verification failed.")
+            os.rename(retained, inactive)
+        else:
+            need(source is not None, "The requested historical installation is unavailable.")
             install_program(host, source, revision, inactive)
+        host.run("sync", "-f", root, timeout=30)
     need(verify_program(inactive)["revision"] == revision, "The retained installation differs from the selected revision.")
     host.run("python3", inactive / "wd00.py", "--help", timeout=20)
     exchange(active, inactive)
+    host.run("sync", "-f", root, timeout=30)
     need(verify_program(active)["revision"] == revision and verify_program(inactive)["revision"] == expected,
          "Installed or retained program failed post-switch verification.")
     return {"active": revision, "retained": expected}

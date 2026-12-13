@@ -95,9 +95,9 @@ class Repository:
         need(re.fullmatch(HEX, identifier), "Invalid removable Restic repository identity.")
         return identifier
 
-    def backup(self, source, tag, size):
+    def backup(self, source, tag, size, *, timeout=3600):
         require_room(free_bytes(f"/proc/self/fd/{self.mount_fd}"), size)
-        rows = self.run("backup", "--json", "--tag", tag, source)
+        rows = self.run("backup", "--json", "--tag", tag, source, timeout=timeout)
         result, = [row for row in map(json.loads, rows.splitlines()) if row["message_type"] == "summary"]
         identifier = result["snapshot_id"]
         need(re.fullmatch(HEX, identifier), "Restic did not return a full snapshot ID.")
@@ -179,7 +179,7 @@ def disconnect(root, host, key):
     host.run("umount", "--", mount, timeout=60)
 
 
-def restore_image(root, host, receipt, key, destination):
+def restore_image(root, host, receipt, key, destination, *, timeout=1800):
     from artifacts import hash_file, private_dir
     from images import verify_archive
 
@@ -193,7 +193,7 @@ def restore_image(root, host, receipt, key, destination):
     need(disjoint(destination, Path(record["mount"])), "Restore images away from the USB repository.")
     require_room(free_bytes(destination), size)
     with repository(root, host, record, key) as (repo, _):
-        repo.restore(receipt["snapshot"], receipt["source"], destination)
+        repo.restore(receipt["snapshot"], receipt["source"], destination, timeout=timeout)
         archive = private_file(destination / "image.tar")
         info = receipt["image"]
         need(json_file(private_file(destination / "image.json")) == info

@@ -1,5 +1,7 @@
 """Synthetic USB, runtime, and utility replacement checks."""
 from contextlib import contextmanager
+import base64
+from datetime import datetime
 import hashlib
 import io
 import json
@@ -20,9 +22,9 @@ from artifacts import OCI, Refuse, atomic_json, hash_file
 from host import Host
 from removable import (REPOSITORY, enroll_medium, inspect_medium, read_enrollment,
                        repository, require_room, restore_image)
-from runtime_capture import (capture, comparable, draft_review, file_record, inspect_source,
+from runtime_capture import (capture, comparable, file_record, inspect_source, package_file, runtime_audit,
                              software_path, verify_image_delta, verify_source)
-from system_recovery import switch_program
+from system_recovery import switch_program, verify_program
 
 
 def private(path):
@@ -176,21 +178,19 @@ class RuntimeChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             destination = private(root / "build")
-            baseline = {f"example-{i}": "1.0" for i in range(1627)}
-            live = {**baseline, **{f"example-{i}": "2.0" for i in range(25)},
-                    **{f"extra-{i}": "1.0" for i in range(22)}}
+            baseline = {f"example-{i}": ["1.0"] for i in range(1627)}
+            live = {**baseline, **{f"example-{i}": ["2.0"] for i in range(25)},
+                    **{f"extra-{i}": ["1.0"] for i in range(22)}}
             atomic_json(root / "base.json", baseline)
             atomic_json(root / "live.json", live)
             atomic_json(root / "config.json", {"config": {"Cmd": ["core"]}})
-            entries = {f"usr/lib/python3.14/site-packages/{name}-{version}.dist-info/METADATA":
-                       f"Name: {name}\nVersion: {version}\n".encode() for name, version in live.items()}
+            entries = {f"usr/lib/python3.14/site-packages/{name}-{versions[0]}.dist-info/METADATA":
+                       f"Name: {name}\nVersion: {versions[0]}\n".encode() for name, versions in live.items()}
             delta = {path: "A" for path in entries
                      if "extra-" in path or "-2.0." in path}
             delta["etc/test-policy"] = "C"
             delta["config/secret"] = "C"
             entries.update({"etc/test-policy": b"required", "config/secret": b"excluded"})
-            review = {**draft_review(delta), "reviewed_no_secrets": True}
-            atomic_json(root / "review.json", review)
             version = "2026.10.2"
             index, manifest, config = ("sha256:" + value for value in OCI[version])
             layer = ["sha256:" + "a" * 64]
@@ -204,10 +204,25 @@ class RuntimeChecks(unittest.TestCase):
             host.image_details.return_value = (index, {"Os": "linux", "Architecture": "arm64",
                     "Config": {"Labels": {"io.hass.version": version}}, "RootFS": {"Layers": layer}})
             host.run.return_value = "".join(f"{code} /{path}\n" for path, code in delta.items()).encode()
+            review = runtime_audit(host, OLD)
+            atomic_json(root / "review.json", review)
+            audit_sha256 = hash_file(root / "review.json")
+            approvals = {path: {"fingerprint": entry["fingerprint"], "action": "include", "reason": "fixture"}
+                         for path, entry in review["exceptions"].items()}
+            atomic_json(root / "approvals.json", approvals)
             with patch("runtime_capture.verify_oci",
                        return_value={"image": config, "manifest": manifest, "diff_ids": layer}):
+                with self.assertRaisesRegex(Refuse, "approved audit SHA-256"):
+                    capture(host, OLD, root, version, root / "review.json", root / "base.json",
+                            root / "live.json", destination, "0" * 64, root / "approvals.json")
+                entries["etc/test-policy"] = b"changed!"
+                with self.assertRaisesRegex(Refuse, "changed after"):
+                    capture(host, OLD, root, version, root / "review.json", root / "base.json",
+                            root / "live.json", destination, audit_sha256, root / "approvals.json")
+                self.assertFalse(any(destination.iterdir()))
+                entries["etc/test-policy"] = b"required"
                 counts = capture(host, OLD, root, version, root / "review.json", root / "base.json",
-                                 root / "live.json", destination)
+                                 root / "live.json", destination, audit_sha256, root / "approvals.json")
             self.assertEqual(counts, {"base": 1627, "live": 1649, "added": 22, "modified": 25, "removed": 0})
             receipt = json.loads((destination / "runtime.json").read_text())
             with tarfile.open(destination / "overlay.tar") as overlay:
@@ -217,6 +232,44 @@ class RuntimeChecks(unittest.TestCase):
             entries["etc/test-policy"] = b"changed after review"
             with self.assertRaisesRegex(Refuse, "software bytes"):
                 verify_source(host, OLD, receipt)
+
+    def test_inventory_deduplicates_agreement_and_rejects_conflicts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "inventory.json"
+            atomic_json(path, {"test_pkg": ["1", "1"], "other": ["2"]})
+            self.assertEqual(package_file(path), {"test-pkg": "1", "other": "2"})
+            for invalid in (["1", "2"], [], ["1", None]):
+                atomic_json(path, {"test": invalid})
+                with self.assertRaisesRegex(Refuse, "conflicting or invalid"):
+                    package_file(path)
+
+    def test_audit_attributes_ten_thousand_paths_and_reports_only_exceptions(self):
+        prefix = "usr/lib/python3.14/site-packages/"
+        metadata = prefix + "package-1.dist-info/METADATA"
+        record = prefix + "package-1.dist-info/RECORD"
+        entries = {metadata: b"Name: package\nVersion: 1\n"}
+        entries.update({prefix + f"package/module{i}.py": b"fixture = True\n" for i in range(10_002)})
+        # One file has a matching package RECORD but still needs content review.
+        secret_path = prefix + "package/synthetic.py"
+        entries[secret_path] = b"password = '" + b"x" * 24 + b"'"
+        entries[record] = "".join(f"{path.removeprefix(prefix)},sha256="
+                                  f"{base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip('=')},"
+                                  f"{len(data)}\n" for path, data in entries.items()).encode()
+        entries["etc/fixture"] = b"unattributed"
+        entries["config/private"] = b"synthetic private state"
+        source_tar = tar_bytes(entries)
+
+        @contextmanager
+        def stream(_identifier):
+            yield io.BytesIO(source_tar)
+
+        host = Mock(export_container=stream)
+        host.run.return_value = "".join(f"A /{path}\n" for path in entries).encode()
+        report = runtime_audit(host, OLD)
+        self.assertEqual(set(report["exceptions"]), {secret_path, "etc/fixture", record})
+        self.assertGreater(len(report["owners"]), 10_000)
+        self.assertIn("config/private", report["excluded"])
+        self.assertNotIn("xxxxxxxxxx", json.dumps(report))
 
     def test_image_delta_rejects_hidden_payload_and_wrong_diff_identity(self):
         with tempfile.TemporaryDirectory() as path:
@@ -271,7 +324,7 @@ class TransactionChecks(unittest.TestCase):
         class Repo:
             mount_fd = 0
 
-            def backup(self, source, tag, size):
+            def backup(self, source, tag, size, *, timeout):
                 calls.append((source.name, tag))
                 return media_snapshot
 
@@ -297,10 +350,10 @@ class TransactionChecks(unittest.TestCase):
              patch("offline_image.import_archive", return_value=[expected["config"]]) as imported, \
              patch("offline_image.boot_smoke", side_effect=Refuse("synthetic boot failed")) as boot:
             with self.assertRaisesRegex(Refuse, "synthetic boot failed"):
-                qualify_image(t, "test.sock", 42, None, 30)
+                qualify_image(t, "test.sock", None, 30)
             self.assertNotIn("offline", t.state["image_media"])
             boot.side_effect = None
-            qualify_image(t, "test.sock", 42, None, 30)
+            qualify_image(t, "test.sock", None, 30)
             self.assertTrue(imported.call_args.kwargs["clean"])
 
         with self.assertRaisesRegex(Refuse, "encrypted System recovery"):
@@ -323,6 +376,146 @@ class TransactionChecks(unittest.TestCase):
             t.guard()
             self.assertEqual(t.state["phase"], "rolled_back")
 
+    def test_stopped_runtime_failure_keeps_transaction_frozen_and_reserve(self):
+        example = test_wd00.Workflow()
+        example.setUp()
+        self.addCleanup(example.doCleanups)
+        t = example.prepare()
+        t.freeze()
+        t.plan.update(image_store="removable", writable_layer="captured")
+        t.write(runtime_verify_seconds=12)
+        self.assertEqual(t.runtime_budget(), 39)
+        with patch.object(t, "runtime_receipt", return_value={}), \
+             patch("transaction.verify_source", side_effect=Refuse("synthetic drift")):
+            with self.assertRaisesRegex(Refuse, "Select rollback"):
+                t.seal()
+        self.assertEqual(t.state["phase"], "frozen")
+        self.assertFalse((t.run / "checkpoint").exists())
+        t.write(runtime_verify_seconds=210)
+        with self.assertRaisesRegex(Refuse, "rollback reserve"):
+            t.runtime_budget()
+
+
+class IsolationAndJobs(unittest.TestCase):
+    def test_production_socket_alias_cannot_be_visible_from_lab(self):
+        from lab import ensure_masked
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            production = base / "production.sock"
+            production.touch()
+            process = private(base / "process")
+            lab_view = process / "root" / production.relative_to("/")
+            lab_view.parent.mkdir(parents=True)
+            lab_view.symlink_to(production)
+            with self.assertRaisesRegex(Refuse, "production Docker"):
+                ensure_masked(process, [str(production)])
+            lab_view.unlink()
+            lab_view.touch()
+            ensure_masked(process, [str(production)])
+
+    def test_lab_uses_private_containerd_and_refuses_wrong_config_before_import(self):
+        from lab import check_lab, layout
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = layout(root)
+            atomic_json(files["docker_cfg"], {})
+            primary = Mock(socket=str(root / "primary.sock"))
+            files["socket"].touch()
+            Path(primary.socket).touch()
+            args = {"--host": "unix://" + str(files["socket"]), "--config-file": str(files["docker_cfg"]),
+                    "--containerd": "/run/containerd/containerd.sock"}
+            with patch("lab.lab_processes", return_value=(51, 52)), \
+                 patch("lab.options", side_effect=[(root, args), (root, {"--config": str(files["ctr_cfg"])})]):
+                with self.assertRaisesRegex(Refuse, "dedicated execution configuration"):
+                    check_lab(primary, files["socket"], empty=True)
+            primary.run.assert_not_called()
+
+    def test_listening_socket_must_belong_to_the_selected_pid(self):
+        from lab import owns_socket
+
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory)
+            fd = private(proc / "fd")
+            net = private(proc / "net")
+            (net / "unix").write_text("Num RefCount Protocol Flags Type St Inode Path\n"
+                                      "000: 00000002 00000000 00010000 0001 01 12345 /example.sock\n")
+            (fd / "3").symlink_to("socket:[54321]")
+            self.assertFalse(owns_socket(proc, "/example.sock"))
+            (fd / "4").symlink_to("socket:[12345]")
+            self.assertTrue(owns_socket(proc, "/example.sock"))
+
+    def test_job_respects_backup_slot_and_only_runs_preparation(self):
+        from preparation import require_slot, submit
+
+        for hour, minute, limit in ((2, 30, 60), (3, 59, 60), (2, 25, 300)):
+            with self.subTest(hour=hour, minute=minute), self.assertRaises(Refuse):
+                require_slot(limit, datetime(2026, 12, 13, hour, minute))
+        require_slot(1800, datetime(2026, 12, 13, 4, 0))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            host = Mock(socket="/synthetic/docker.sock")
+            with patch("preparation.require_slot"):
+                with self.assertRaisesRegex(Refuse, "non-disruptive"):
+                    submit(host, root, "/synthetic/wd00.py", "a" * 40, "denied", 600, ["promote"])
+                result = submit(host, root, "/synthetic/wd00.py", "a" * 40, "proof", 600,
+                                ["media-verify", "--confirmed"])
+            self.assertEqual(result["phase"], "submitted")
+            arguments = host.run.call_args.args
+            self.assertIn("--property=KillMode=control-group", arguments)
+            self.assertIn("--property=RuntimeMaxSec=600s", arguments)
+            self.assertTrue((root / "preparation-jobs/proof.json").is_file())
+
+    def test_job_progress_is_retained_and_revision_mismatch_refuses_execution(self):
+        from preparation import run_worker, submit
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            host = Mock(socket="/synthetic/docker.sock")
+            operation = ["runtime-audit", "--output", "/synthetic/audit.json"]
+            revision = "a" * 40
+            with patch("preparation.require_slot"):
+                submit(host, root, "/synthetic/wd00.py", revision, "audit", 600, operation)
+                with self.assertRaisesRegex(Refuse, "submitted preparation unit"):
+                    run_worker(root, "/synthetic/wd00.py", "b" * 40, host.socket, "audit", 600, operation)
+
+                def child(_args, **options):
+                    options["stderr"].write(b"WD-00: Found one private exception\n")
+
+                real_read = Path.read_bytes
+
+                def read(path):
+                    if path == Path("/proc/self/cgroup"):
+                        return b"0::/system.slice/wd00-prep-audit.service\n"
+                    return real_read(path)
+
+                with patch.object(Path, "read_bytes", read), \
+                     patch("preparation.subprocess.run", side_effect=child):
+                    outcome = run_worker(root, "/synthetic/wd00.py", revision, host.socket, "audit", 600, operation)
+            self.assertEqual(outcome["phase"], "passed")
+            log = root / "preparation-jobs/audit.log"
+            self.assertEqual(log.read_text(), "WD-00: Found one private exception\n")
+            self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
+
+    def test_native_smoke_requires_integration_dependencies_and_synthetic_flows(self):
+        from offline_image import boot_smoke
+        from runtime_capture import SMOKE_IMPORTS
+
+        container_id = "f" * 64
+        host = Mock()
+        host.run.side_effect = [container_id.encode(), b"", b""]
+        host.container.return_value = {"State": {"Running": True}}
+        with patch("offline_image.inspect_source", return_value=({}, {})):
+            boot_smoke(host, "sha256:" + "a" * 64, {"packages": comparable({})}, 30)
+        smoke = host.run.call_args.args
+        for name in ("ha_mcp", "hyundai_kia_connect_api", "lennoxs30api", "authlib", "starlette", "uvicorn"):
+            self.assertIn(name, smoke)
+        self.assertIn("JSONRPCRequest", smoke[-len(SMOKE_IMPORTS) - 1])
+        self.assertIn("jwt.decode", smoke[-len(SMOKE_IMPORTS) - 1])
+        self.assertIn("none", host.run.call_args_list[0].args)
+        host.stop.assert_called_once_with(container_id, 15)
+
 
 
 class UpgradeChecks(unittest.TestCase):
@@ -340,3 +533,34 @@ class UpgradeChecks(unittest.TestCase):
             self.assertEqual(switch_program(host, root, *versions)["active"], versions[1])
             self.assertEqual(switch_program(host, root, *versions)["retained"], versions[0])
             self.assertEqual(switch_program(host, root, *reversed(versions))["active"], versions[0])
+
+    def test_successive_revisions_preserve_history_through_interrupted_exchange(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            a, b, c = ("a" * 40, "b" * 40, "c" * 40)
+
+            def stage(_host, _source, sha, path):
+                private(path)
+                tool = path / "wd00.py"
+                tool.write_text(f"# {sha}")
+                tool.chmod(0o700)
+                atomic_json(path / "revision.json", {"revision": sha, "files": {"wd00.py": hash_file(tool)}})
+
+            stage(None, None, a, root / "program")
+            atomic_json(root / "site.json", {"example": True})
+            enrolled = hash_file(root / "site.json")
+            host = Mock()
+            with patch("system_recovery.install_program", side_effect=stage):
+                atomic_json(root / "system-proof.json", {"revision": a, "site": enrolled})
+                switch_program(host, root, a, b, source=root)
+                atomic_json(root / "system-proof.json", {"revision": b, "site": enrolled})
+                with patch("system_recovery.exchange", side_effect=Refuse("interrupted")):
+                    with self.assertRaisesRegex(Refuse, "interrupted"):
+                        switch_program(host, root, b, c, source=root)
+                self.assertEqual(verify_program(root / "program")["revision"], b)
+                self.assertEqual(verify_program(root / "program-history" / a)["revision"], a)
+                switch_program(host, root, b, c, source=root)
+            self.assertEqual(switch_program(host, root, c, b)["active"], b)
+            self.assertEqual(switch_program(host, root, b, a)["active"], a)
+            self.assertEqual(verify_program(root / "program-history" / c)["revision"], c)
+            self.assertEqual(hash_file(root / "site.json"), enrolled)

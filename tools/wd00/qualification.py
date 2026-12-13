@@ -2,10 +2,11 @@
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import time
 
-from artifacts import (ROLES, absolute_dir, atomic_bytes, atomic_json, hash_file, json_file,
+from artifacts import (HEX, ROLES, absolute_dir, atomic_bytes, atomic_json, hash_file, json_file,
                        need, private_file, Refuse)
 from deployment import Deployment, shared_lock_info, trust_file, unit_argv
 from images import pin, verify_local
@@ -190,7 +191,8 @@ def generate(root, host, site, args):
 
         capture_path = private_file(args.runtime_capture)
         capture = json_file(capture_path)
-        need(capture["source"] == observed["Id"] and capture["version"] == ROLES[old["role"]][0]
+        need(re.fullmatch(HEX, capture.get("audit", "")) and capture["source"] == observed["Id"]
+             and capture["version"] == ROLES[old["role"]][0]
              and capture["diff"] == comparable(changed(host, observed["Id"])),
              "Runtime capture belongs to another source or its review is stale.")
     need((count == 0 and args.layer == "clean" or args.layer != "clean"
