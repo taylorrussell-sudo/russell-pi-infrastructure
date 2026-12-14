@@ -452,8 +452,6 @@ def main(args):
         # Lock order is WD-00, then the existing job's stable flock.
         with shared_lock(Path(site["shared_lock"])):
             if name == "runtime-pin":
-                from artifacts import atomic_json
-
                 private_dir(args.output.parent)
                 need(not args.output.exists(), "Use a new private image receipt filename.")
                 record = qualifying_pin(host, args.reference, private_file(args.archive),
