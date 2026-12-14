@@ -1,5 +1,5 @@
 """Synthetic USB, runtime, and utility replacement checks."""
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import base64
 from datetime import datetime
 import hashlib
@@ -7,9 +7,11 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import secrets
 import shutil
 import stat
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -178,6 +180,50 @@ def certifi_entries(bundle, *, claimed=None, record_path=f"{CERTIFI_DIST}/RECORD
 
 
 class RuntimeChecks(unittest.TestCase):
+    def test_runtime_audit_cli_persists_private_report(self):
+        from deployment import shared_lock
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            program = private(root / "program") / "wd00.py"
+            source = Path(__file__).resolve().parents[1] / "tools/wd00/wd00.py"
+            shutil.copyfile(source, program)
+            program.chmod(0o700)
+            atomic_json(program.parent / "revision.json", {
+                "revision": "a" * 40, "files": {"wd00.py": hash_file(program)}})
+            lock = root / "backup.lock"
+            lock.touch(mode=0o600)
+            atomic_json(root / "site.json", {"shared_lock": str(lock), "service": "homeassistant"})
+            atomic_json(root / "enrollment.json", {"config": str(private(root / "config"))})
+            report = private(root / "review") / "audit.json"
+            path = "etc/example-software"
+            data = b"synthetic software"
+
+            @contextmanager
+            def export(_identifier):
+                yield io.BytesIO(tar_bytes({path: data}))
+
+            host = Mock(export_container=export)
+            host.named_container.return_value = {"Id": OLD, "State": {"Running": True}}
+            host.run.return_value = f"C /{path}\n".encode()
+            argv = [str(program), "--root", str(root), "runtime-audit", "--output", str(report)]
+            stdout = io.StringIO()
+            umask = os.umask(0o077)
+            try:
+                with patch.object(sys, "argv", argv), patch("host.Host", return_value=host), \
+                     patch("deployment.shared_lock", side_effect=lambda file: shared_lock(file, owner=os.geteuid())), \
+                     redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+                    runpy.run_path(str(program), run_name="__main__")
+            finally:
+                os.umask(umask)
+
+            self.assertEqual(json.loads(stdout.getvalue()),
+                             {"changes": 1, "owners": 0, "exceptions": 1, "excluded": 0})
+            self.assertEqual(stat.S_IMODE(report.stat().st_mode), 0o600)
+            persisted = json.loads(report.read_text())
+            self.assertEqual(persisted["source"], OLD)
+            self.assertEqual(persisted["payload"][path]["sha256"], hashlib.sha256(data).hexdigest())
+
     def test_runtime_stream_copies_only_approved_paths_and_counts_packages(self):
         entries = {"etc/local-software": b"needed", "config/private": b"excluded",
                    "usr/lib/python3.14/site-packages/example-1.0.dist-info/METADATA":
