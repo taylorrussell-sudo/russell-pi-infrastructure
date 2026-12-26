@@ -139,30 +139,52 @@ class CacheTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("restic"), "real Restic is unavailable")
     def test_encrypted_backup_restore_and_category_isolation(self):
+        self.check_encrypted_backup_restore(relative_source=False)
+
+    @unittest.skipUnless(shutil.which("restic"), "real Restic is unavailable")
+    def test_encrypted_backup_restore_with_relative_category_source(self):
+        self.check_encrypted_backup_restore(relative_source=True)
+
+    def check_encrypted_backup_restore(self, *, relative_source):
         other = put(self.scratch, "system/" + THUMB, THUMB_BYTES)
         self.assertEqual(self.selected(), {THUMB})
         put(self.stage, NEW_THUMB, JPEG_BYTES)
         put(self.stage, NEW_AUDIO, AUDIO_BYTES)
         put(self.stage, NEW_CONNECT, AUDIO_BYTES)
         self.assertEqual(self.selected(), {THUMB, NEW_THUMB})
-        patterns = put(self.base, "excludes", "".join(
-            f"{self.stage / name}\n" for name in sorted(self.selected())).encode())
+        policy = put(self.base, "policy.json", json.dumps(self.policy).encode())
+        policy.chmod(0o600)
+        selection = subprocess.run(
+            [sys.executable, cache.__file__, "--stage", self.stage, "--scratch", self.scratch,
+             "--live", self.live, "--policy", policy, "--image", IMAGE],
+            check=True, capture_output=True, timeout=30,
+        ).stdout
+        self.assertEqual(set(selection.decode().splitlines()),
+                         {str(self.stage / name) for name in (THUMB, NEW_THUMB)})
+        patterns = put(self.base, "excludes", selection)
         password = put(self.base, "synthetic-password", b"synthetic test password\n")
         environment = {key: value for key, value in os.environ.items() if not key.startswith("RESTIC_")}
         common = ["restic", "-r", str(self.base / "repository"), "--password-file", str(password), "--no-cache"]
 
-        def restic(*args):
+        def restic(*args, cwd=None):
             return subprocess.run([*common, *map(str, args)], check=True, capture_output=True,
-                                  env=environment, text=True, timeout=60).stdout
+                                  cwd=cwd, env=environment, text=True, timeout=60).stdout
 
         restic("init")
         for source, tag, flags in ((self.stage, "music-assistant", ("--exclude-file", patterns)),
                                    (other.parents[2], "raspberry-pi-system", ())):
-            output = restic("backup", "--json", "--tag", tag, *flags, source)
+            use_relative = relative_source and source == self.stage
+            operand = source.name if use_relative else source
+            output = restic("backup", "--json", "--tag", tag, *flags, operand,
+                            cwd=self.scratch if use_relative else None)
             snapshot = [json.loads(line) for line in output.splitlines()][-1]["snapshot_id"]
             target = self.base / ("restore-" + tag)
             target.mkdir(mode=0o700)
-            restic("restore", f"{snapshot}:{source}", "--target", target, "--verify")
+            if use_relative:
+                restic("restore", snapshot, "--target", target, "--verify")
+                target = target / self.stage.name
+            else:
+                restic("restore", f"{snapshot}:{source}", "--target", target, "--verify")
             if source == self.stage:
                 for name in (*RECOVERY, *UNKNOWN, AUDIO, CONNECT, NEW_AUDIO, NEW_CONNECT):
                     self.assertEqual((target / name).read_bytes(), (self.stage / name).read_bytes())
