@@ -145,7 +145,17 @@ class CacheTests(unittest.TestCase):
     def test_encrypted_backup_restore_with_relative_category_source(self):
         self.check_encrypted_backup_restore(relative_source=True)
 
-    def check_encrypted_backup_restore(self, *, relative_source):
+    @unittest.skipUnless(shutil.which("restic"), "real Restic is unavailable")
+    def test_encrypted_backup_restore_with_relative_parent_source(self):
+        self.check_encrypted_backup_restore(relative_source=True, nested_data=True)
+
+    def check_encrypted_backup_restore(self, *, relative_source, nested_data=False):
+        music_source = self.stage
+        if nested_data:
+            staged_fixture = self.stage.rename(self.base / "staged-fixture")
+            music_source.mkdir()
+            self.stage = staged_fixture.rename(music_source / "data")
+            put(music_source, THUMB, THUMB_BYTES)
         other = put(self.scratch, "system/" + THUMB, THUMB_BYTES)
         self.assertEqual(self.selected(), {THUMB})
         put(self.stage, NEW_THUMB, JPEG_BYTES)
@@ -171,9 +181,9 @@ class CacheTests(unittest.TestCase):
                                   cwd=cwd, env=environment, text=True, timeout=60).stdout
 
         restic("init")
-        for source, tag, flags in ((self.stage, "music-assistant", ("--exclude-file", patterns)),
+        for source, tag, flags in ((music_source, "music-assistant", ("--exclude-file", patterns)),
                                    (other.parents[2], "raspberry-pi-system", ())):
-            use_relative = relative_source and source == self.stage
+            use_relative = relative_source and source == music_source
             operand = source.name if use_relative else source
             output = restic("backup", "--json", "--tag", tag, *flags, operand,
                             cwd=self.scratch if use_relative else None)
@@ -182,10 +192,13 @@ class CacheTests(unittest.TestCase):
             target.mkdir(mode=0o700)
             if use_relative:
                 restic("restore", snapshot, "--target", target, "--verify")
-                target = target / self.stage.name
+                target = target / music_source.name
             else:
                 restic("restore", f"{snapshot}:{source}", "--target", target, "--verify")
-            if source == self.stage:
+            if source == music_source:
+                if nested_data:
+                    self.assertEqual((target / THUMB).read_bytes(), THUMB_BYTES)
+                target = target / self.stage.relative_to(music_source)
                 for name in (*RECOVERY, *UNKNOWN, AUDIO, CONNECT, NEW_AUDIO, NEW_CONNECT):
                     self.assertEqual((target / name).read_bytes(), (self.stage / name).read_bytes())
                 self.assertTrue(all(not (target / name).exists() for name in (THUMB, NEW_THUMB)))
