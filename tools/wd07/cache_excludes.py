@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Emit exact Restic exclusions for an existing, private Music Assistant stage."""
+"""Emit exact Restic exclusions for derived Music Assistant 2.10.7 thumbnails."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,11 +12,6 @@ import sys
 HEX = r"[0-9a-f]{64}"
 SAFE_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 THUMBNAIL = re.compile(HEX + r"_[0-9]+_v2(?:_flat)?\.(?:jpg|png)")
-PROTECTED_AUDIO_NAME = re.compile(
-    r"auth|credential|token|dbrt|login|pair|session|config|setting|queue|library|"
-    r"\.(?:db|sqlite[0-9]*)(?:[-.]|$)",
-    re.IGNORECASE,
-)
 
 
 class Refuse(ValueError):
@@ -27,11 +21,6 @@ class Refuse(ValueError):
 def require(condition, message):
     if not condition:
         raise Refuse(message)
-
-
-def sha256(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def plain_file(path):
@@ -46,16 +35,6 @@ def relative(value):
     path = Path(value)
     require(SAFE_PATH.fullmatch(value) and not path.is_absolute() and path.parts
             and ".." not in path.parts and value == path.as_posix(), "Unsafe relative path in policy.")
-    return path
-
-
-def audio_path(name):
-    path = relative(name)
-    parts = path.parts
-    require(len(parts) >= 4 and parts[0] == ".cache" and not parts[1].startswith(".")
-            and parts[2] == "soloist-cache"
-            and all(not PROTECTED_AUDIO_NAME.search(part) for part in parts[3:]),
-            "Audio file is outside the supported Soloist cache scope or has a protected name.")
     return path
 
 
@@ -79,28 +58,19 @@ def exclusions(stage, scratch, live, policy, image):
             and not scratch.is_relative_to(live) and not live.is_relative_to(scratch)
             and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700
             and SAFE_PATH.fullmatch(str(stage)), "A private scratch stage disjoint from live data is required.")
-    require(set(policy) == {"image", "required_files", "soloist_audio"}
-            and re.fullmatch("sha256:" + HEX, image) and image == policy["image"],
+    require(isinstance(policy, dict) and set(policy) == {"image", "required_files"},
+            "The thumbnail policy requires only image and required_files.")
+    require(re.fullmatch("sha256:" + HEX, image) and image == policy["image"],
             "Music Assistant image differs from the reviewed policy.")
     keep = policy["required_files"]
-    audio = policy["soloist_audio"]
-    require(isinstance(keep, list) and keep and isinstance(audio, dict),
-            "Explicit recovery file checks and an audio map are required.")
+    require(isinstance(keep, list) and keep, "Explicit recovery file checks are required.")
     required = {stage / relative(name) for name in keep}
     require(all(path.is_file() and path.resolve() == path for path in required),
             "A required recovery file is absent from the Music Assistant stage.")
-    approved = {stage / audio_path(name): digest for name, digest in audio.items()}
-    require(all(isinstance(digest, str) and re.fullmatch(HEX, digest) for digest in approved.values())
-            and required.isdisjoint(approved), "Invalid or conflicting audio policy.")
-
-    candidates = set()
     thumbs = stage / ".cache/thumbnails"
-    if thumbs.resolve() == thumbs and thumbs.is_dir():
-        candidates.update(path for path in thumbs.iterdir() if path not in required and thumbnail(path))
-    for path, digest in approved.items():
-        if plain_file(path) and sha256(path) == digest:
-            candidates.add(path)
-    return sorted(candidates)
+    if thumbs.resolve() != thumbs or not thumbs.is_dir():
+        return []
+    return sorted(path for path in thumbs.iterdir() if path not in required and thumbnail(path))
 
 
 def main():

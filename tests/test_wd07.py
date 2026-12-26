@@ -19,13 +19,18 @@ import deployment
 
 IMAGE = "sha256:" + "a" * 64
 THUMB = ".cache/thumbnails/" + "1" * 64 + "_64_v2.png"
+NEW_THUMB = ".cache/thumbnails/" + "7" * 64 + "_128_v2_flat.jpg"
 AUDIO = ".cache/example-music/soloist-cache/objects/example-bin"
 CONNECT = ".cache/example-connect/soloist-cache/objects/example-bin"
+NEW_AUDIO = ".cache/example-music/soloist-cache/objects/new-bin"
+NEW_CONNECT = ".cache/example-connect/soloist-cache/objects/new-bin"
 THUMB_BYTES = b"\x89PNG\r\n\x1a\nsynthetic"
+JPEG_BYTES = b"\xff\xd8\xffsynthetic"
 AUDIO_BYTES = b"synthetic temporary audio"
 RECOVERY = (
-    "settings.json", "library.db", ".cache/cache.db", "queues.json",
+    "settings.json", "library.db", ".cache/cache.db", ".cache/cache.db-wal", "queues.json",
     ".cache/example-music/credentials.json", ".cache/example-connect/config.yml",
+    ".cache/example-connect/paired-device.json",
     "spotify/example-music/soloist-data/dbrts",
     "spotify_connect/example-connect/soloist-data/dbrts",
     ".cache/example-connect/soloist-cache/dbrts",
@@ -34,6 +39,7 @@ UNKNOWN = (
     ".cache/thumbnails/unknown.png", ".cache/thumbnails/" + "2" * 64 + "_64_v3.png",
     ".cache/thumbnails/sub/" + "3" * 64 + "_64_v2.png",
     ".cache/thumbnails/" + "4" * 64 + "_64_v2.png",
+    ".cache/thumbnails/" + "8" * 64 + "_src",
     ".cache/example-connect/soloist-cache/objects/unknown",
     ".cache/example-music/unknown", ".cache/unknown",
 )
@@ -66,8 +72,7 @@ class CacheTests(unittest.TestCase):
         put(self.stage, THUMB, THUMB_BYTES)
         put(self.stage, AUDIO, AUDIO_BYTES)
         put(self.stage, CONNECT, AUDIO_BYTES)
-        self.policy = {"image": IMAGE, "required_files": list(RECOVERY),
-                       "soloist_audio": {name: digest(AUDIO_BYTES) for name in (AUDIO, CONNECT)}}
+        self.policy = {"image": IMAGE, "required_files": list(RECOVERY)}
 
     def selected(self):
         return {path.relative_to(self.stage).as_posix() for path in
@@ -79,26 +84,35 @@ class CacheTests(unittest.TestCase):
         (directory / "unknown").write_bytes(THUMB_BYTES)
         symlink = self.stage / ".cache/thumbnails" / ("6" * 64 + "_64_v2.png")
         symlink.symlink_to(self.live_file)
-        self.assertEqual(self.selected(), {THUMB, AUDIO, CONNECT})
+        self.assertEqual(self.selected(), {THUMB})
         self.assertEqual(self.live_file.read_bytes(), THUMB_BYTES)
-        self.assertTrue(all((self.stage / name).is_file() for name in (*RECOVERY, *UNKNOWN, AUDIO)))
+        self.assertTrue(all((self.stage / name).is_file() for name in (*RECOVERY, *UNKNOWN, AUDIO, CONNECT)))
+        self.policy["required_files"].append(THUMB)
+        self.assertEqual(self.selected(), set())
 
     def test_unknown_bytes_and_links_are_kept(self):
-        put(self.stage, AUDIO, b"different bytes")
-        os.link(self.stage / CONNECT, self.stage / ".cache/unknown-hardlink")
+        thumb_shaped = self.stage / ".cache/thumbnails" / ("9" * 64 + "_64_v2.png")
+        os.link(self.stage / THUMB, thumb_shaped)
+        self.assertEqual(self.selected(), set())
+        thumb_shaped.unlink()
         self.assertEqual(self.selected(), {THUMB})
         moved = self.stage / "moved"
         (self.stage / ".cache/thumbnails").rename(moved)
         (self.stage / ".cache/thumbnails").symlink_to(moved)
         self.assertEqual(self.selected(), set())
 
-    def test_policy_refuses_unsafe_or_protected_paths(self):
-        for name in ("/example", ".cache/../cache.db", ".cache/*/soloist-cache/example",
-                     ".cache/example/soloist-cache", ".cache/example/credentials.json",
-                     ".cache/example/soloist-cache/dbrts", ".cache/example/soloist-cache/state.db-wal"):
+    def test_policy_refuses_unsafe_paths(self):
+        for name in ("/example", ".cache/../cache.db", ".cache/*/soloist-cache/example"):
             with self.subTest(name=name):
-                self.policy["soloist_audio"] = {name: digest(AUDIO_BYTES)}
+                self.policy["required_files"] = [name]
                 with self.assertRaises(cache.Refuse):
+                    self.selected()
+
+    def test_old_audio_policy_is_refused(self):
+        for audio in ({}, {AUDIO: digest(AUDIO_BYTES)}):
+            with self.subTest(audio=audio):
+                self.policy["soloist_audio"] = audio
+                with self.assertRaisesRegex(cache.Refuse, "thumbnail policy"):
                     self.selected()
 
     def test_live_root_missing_recovery_and_image_drift_refuse(self):
@@ -116,7 +130,7 @@ class CacheTests(unittest.TestCase):
         command = [sys.executable, cache.__file__, "--stage", self.stage, "--scratch", self.scratch,
                    "--live", self.live, "--policy", policy, "--image", IMAGE]
         good = subprocess.run(command, capture_output=True, check=True, text=True)
-        self.assertEqual(set(good.stdout.splitlines()), {str(self.stage / name) for name in (THUMB, AUDIO, CONNECT)})
+        self.assertEqual(good.stdout.splitlines(), [str(self.stage / THUMB)])
         (self.stage / RECOVERY[0]).unlink()
         failed = subprocess.run(command, capture_output=True, check=False, text=True)
         self.assertEqual(failed.returncode, 1)
@@ -126,6 +140,11 @@ class CacheTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("restic"), "real Restic is unavailable")
     def test_encrypted_backup_restore_and_category_isolation(self):
         other = put(self.scratch, "system/" + THUMB, THUMB_BYTES)
+        self.assertEqual(self.selected(), {THUMB})
+        put(self.stage, NEW_THUMB, JPEG_BYTES)
+        put(self.stage, NEW_AUDIO, AUDIO_BYTES)
+        put(self.stage, NEW_CONNECT, AUDIO_BYTES)
+        self.assertEqual(self.selected(), {THUMB, NEW_THUMB})
         patterns = put(self.base, "excludes", "".join(
             f"{self.stage / name}\n" for name in sorted(self.selected())).encode())
         password = put(self.base, "synthetic-password", b"synthetic test password\n")
@@ -145,9 +164,9 @@ class CacheTests(unittest.TestCase):
             target.mkdir(mode=0o700)
             restic("restore", f"{snapshot}:{source}", "--target", target, "--verify")
             if source == self.stage:
-                for name in (*RECOVERY, *UNKNOWN):
+                for name in (*RECOVERY, *UNKNOWN, AUDIO, CONNECT, NEW_AUDIO, NEW_CONNECT):
                     self.assertEqual((target / name).read_bytes(), (self.stage / name).read_bytes())
-                self.assertTrue(all(not (target / name).exists() for name in (THUMB, AUDIO, CONNECT)))
+                self.assertTrue(all(not (target / name).exists() for name in (THUMB, NEW_THUMB)))
             else:
                 self.assertEqual((target / THUMB).read_bytes(), THUMB_BYTES)
 
