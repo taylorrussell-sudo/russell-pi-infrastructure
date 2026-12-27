@@ -74,6 +74,14 @@ def compile_view(source: Path) -> str:
         "return `${format(calendarSnapshot.start)} – ${format(addDays(calendarSnapshot.end, -1))}`;",
         "return calendarSnapshot.ranges.map(([a,b]) => `${format(a)} – ${format(addDays(b, -1))}`).join(' / ');",
     )
+    page = page.replace(
+        "initialView: MODE_TO_VIEW[selectedMode],",
+        "initialView: MODE_TO_VIEW[selectedMode],\n  initialDate: window.frameElement.calendarInitialDate || undefined,",
+    )
+    page = page.replace(
+        "  datesSet(info) {",
+        "  datesSet(info) {\n    window.frameElement.calendarRememberDate(iso(info.view.calendar.getDate()), iso(new Date()));",
+    )
     scripts = re.findall(r"<script\b[^>]*>(.*?)</script>", page, flags=re.S)
     if len(scripts) != 2:
         raise ValueError("Unexpected Calendar script inventory")

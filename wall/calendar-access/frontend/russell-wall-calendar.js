@@ -7,11 +7,11 @@ class RussellWallCalendar extends HTMLElement {
     this.attachShadow({mode: "open"});
     this.revision = 0;
     this.epoch = null;
-    this.onDisconnected = () => this.clear();
+    this.onDisconnected = () => this.clear(true);
     this.onReady = () => this.start();
-    this.onDocumentVisibility = () => document.hidden ? this.clear() : this.start();
+    this.onDocumentVisibility = () => document.hidden ? this.clear(true) : this.start();
     this.resume = () => this.start();
-    this.pause = () => this.clear();
+    this.pause = () => this.clear(true);
     this.themeMessage = event => {
       if (!this.frame || event.origin !== location.origin || event.source !== this.frame.contentWindow) return;
       const msg = event.data;
@@ -61,7 +61,7 @@ class RussellWallCalendar extends HTMLElement {
     this.current = next;
     if (this.isConnected) {
       this.attachConnection();
-      if (!next.connection.connected) this.clear();
+      if (!next.connection.connected) this.clear(true);
       else this.start();
     }
   }
@@ -119,7 +119,8 @@ class RussellWallCalendar extends HTMLElement {
     document.removeEventListener("visibilitychange", this.onDocumentVisibility);
   }
 
-  clear() {
+  clear(keepDate = false) {
+    if (!keepDate) this.resumeDate = null;
     this.revision++;
     this.frame = null;
     this.phase = null;
@@ -179,6 +180,12 @@ class RussellWallCalendar extends HTMLElement {
       frame.title = "Calendar";
       frame.style.cssText = "display:block;width:100%;border:0";
       frame.referrerPolicy = "no-referrer";
+      frame.calendarInitialDate = this.resumeDate;
+      frame.calendarRememberDate = (day, today) => {
+        if (seq === this.revision && frame === this.frame) {
+          this.resumeDate = day === today ? null : day;
+        }
+      };
       frame.calendarRead = async (kind, range = {}) => {
         if (seq !== this.revision || frame !== this.frame || !this.current.connection.connected) throw new Error("Session ended");
         const command = {type: DOMAIN + "/" + kind};

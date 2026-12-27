@@ -140,9 +140,15 @@ def check(config):
             "aria-pressed", "true", timeout=15000
         )
         # Exercise the card's session/privacy lifecycle. Physical Companion resume is separate.
+        current_week = frame.locator("#period").inner_text()
+        frame.locator("#next").click()
+        expect(frame.locator("#period")).not_to_have_text(current_week)
+        selected_week = frame.locator("#period").inner_text()
         page.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide'))")
         expect(page.locator('iframe[title="Calendar"]')).to_have_count(0)
         page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow'))")
+        expect(frame.locator("#period")).to_have_text(selected_week)
+        frame.locator("#today").click()
         expect(
             frame.locator(".fc-event").filter(has_text="Observatory visit").first
         ).to_be_visible()
