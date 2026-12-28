@@ -8,7 +8,13 @@ from pathlib import Path
 
 import aiohttp
 import probatio as p
+from aiohttp import web
 from homeassistant.components import websocket_api as ws
+from homeassistant.components.http import (
+    KEY_HASS_REFRESH_TOKEN_ID,
+    KEY_HASS_USER,
+    HomeAssistantView,
+)
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 
 from .view import compile_view
@@ -26,6 +32,8 @@ CONFIG_SCHEMA = p.Schema(
 READS = {
     "weather": "/v1/weather",
     "refresh_status": "/v1/refresh",
+}
+GUIDANCE = {
     "bulletin": "/v1/backcountry/bulletin",
     "sherpa": "/v1/backcountry/sherpa",
 }
@@ -35,7 +43,6 @@ MEDIA = (
         "image/jpeg",
         2_500_000,
     ),
-    (re.compile(r"/v1/backcountry/sherpa/[0-9]{1,11}\.png"), "image/png", 2_500_000),
     (
         re.compile(
             r"/mountain_service/camera_fixtures/(?:lodge|summit|raven|glory|weatherstick|road)\.webp"
@@ -63,11 +70,11 @@ async def async_setup(hass, config):
 
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop)
 
-    async def permitted(connection):
-        if not connection.refresh_token_id or connection.user.id not in allowed:
+    async def permitted(user_id, session_id):
+        if not session_id or user_id not in allowed:
             return False
-        user = await hass.auth.async_get_user(connection.user.id)
-        session = hass.auth.async_get_refresh_token(connection.refresh_token_id)
+        user = await hass.auth.async_get_user(user_id)
+        session = hass.auth.async_get_refresh_token(session_id)
         return bool(user and user.is_active and session and session.user.id == user.id)
 
     async def fetch(
@@ -117,16 +124,55 @@ async def async_setup(hass, config):
                 statuses=(200, 202, 409, 429, 503),
             )
         else:
-            headers = (
-                {"X-Mountain-Guidance": "1"} if op in ("bulletin", "sherpa") else None
-            )
-            status, body = await fetch(
-                READS[op], "application/json", 2_000_000, headers=headers
-            )
+            status, body = await fetch(READS[op], "application/json", 2_000_000)
         data = json.loads(body)
         if not isinstance(data, dict):
             raise ValueError("Expected Mountain object")
         return {"status": status, "body": data}
+
+    # Core logs complete outbound WebSocket messages at DEBUG. Keep both
+    # guidance products and their graphics exclusively on authenticated HTTP.
+    class GuidanceView(HomeAssistantView):
+        url = "/api/russell_wall_whitewater/guidance/{product}"
+        name = "api:russell_wall_whitewater:guidance"
+        requires_auth = True
+
+        async def get(self, request, product):
+            user_id = request[KEY_HASS_USER].id
+            session_id = request.get(KEY_HASS_REFRESH_TOKEN_ID)
+            if request.query_string or not await permitted(user_id, session_id):
+                raise web.HTTPForbidden()
+            if slots.locked():
+                raise web.HTTPServiceUnavailable()
+            try:
+                async with slots:
+                    if product in GUIDANCE:
+                        _, body = await fetch(
+                            GUIDANCE[product],
+                            "application/json",
+                            2_000_000,
+                            headers={"X-Mountain-Guidance": "1"},
+                        )
+                        value = {"status": 200, "body": json.loads(body)}
+                    elif re.fullmatch(r"[0-9]{1,11}\.png", product):
+                        _, body = await fetch(
+                            GUIDANCE["sherpa"] + "/" + product, "image/png", 2_500_000
+                        )
+                        value = {
+                            "mime": "image/png",
+                            "data": base64.b64encode(body).decode("ascii"),
+                        }
+                    else:
+                        raise web.HTTPNotFound()
+            except (TimeoutError, aiohttp.ClientError, ValueError, RecursionError):
+                raise web.HTTPBadGateway() from None
+            if not await permitted(user_id, session_id):
+                raise web.HTTPForbidden()
+            return web.json_response(
+                value, headers={"Cache-Control": "private, no-store"}
+            )
+
+    hass.http.register_view(GuidanceView())
 
     @ws.websocket_command(
         {
@@ -138,7 +184,7 @@ async def async_setup(hass, config):
     @ws.async_response
     async def request(hass, connection, msg):
         ident = msg["id"]
-        if not await permitted(connection):
+        if not await permitted(connection.user.id, connection.refresh_token_id):
             connection.send_error(
                 ident, ws.ERR_UNAUTHORIZED, "Whitewater access denied"
             )
@@ -155,7 +201,7 @@ async def async_setup(hass, config):
         except (TimeoutError, aiohttp.ClientError, ValueError, RecursionError):
             connection.send_error(ident, "unavailable", "Whitewater unavailable")
             return
-        if await permitted(connection):
+        if await permitted(connection.user.id, connection.refresh_token_id):
             connection.send_result(ident, value)
         else:
             connection.send_error(

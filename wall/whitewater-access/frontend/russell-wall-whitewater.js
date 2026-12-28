@@ -180,7 +180,24 @@ class WhitewaterCard extends HTMLElement {
     const request = {type:COMMAND, operation:msg.op};
     if (msg.op === "image") request.key = msg.key;
     try {
-      const result = await this.current.callWS(request);
+      let result;
+      const graphic = msg.op === "image" && typeof msg.key === "string"
+        ? msg.key.match(/^\/v1\/backcountry\/sherpa\/([0-9]{1,11}\.png)$/) : null;
+      if (graphic || msg.op === "bulletin" || msg.op === "sherpa") {
+        const product = graphic ? graphic[1] : msg.op;
+        const response = await this.current.fetchWithAuth(
+          "/api/russell_wall_whitewater/guidance/" + product,
+          {cache:"no-store", redirect:"error", signal:AbortSignal.timeout(10000)}
+        );
+        if (response.status === 401 || response.status === 403) {
+          if (this.port === port) this.fail(true);
+          return;
+        }
+        if (!response.ok) throw new Error("Guidance unavailable");
+        result = await response.json();
+      } else {
+        result = await this.current.callWS(request);
+      }
       if (this.port === port) port.postMessage({id:msg.id, result});
     } catch (err) {
       if (this.port !== port) return;

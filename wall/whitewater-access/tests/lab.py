@@ -1,8 +1,10 @@
 """Real HA, Mountain and Restic on loopback. All provider data and identities are fixtures."""
 
 import asyncio
+import base64
 import ipaddress
 import json
+import logging
 import runpy
 import shutil
 import ssl
@@ -32,6 +34,27 @@ RESOURCE = "russell-wall-whitewater.js"
 ROUTE = "wall-integration-test"
 WALL = "http://127.0.0.1:8123"
 ADDRESS = "http://127.0.0.1:8766/"
+
+
+class DebugProbe(logging.Handler):
+    """Keep only flags. Never write request credentials or content to test output."""
+
+    def __init__(self, png):
+        super().__init__()
+        self.markers = (
+            "Synthetic Kootenay bulletin",
+            base64.b64encode(png)[:256].decode(),
+            repr(png[:64])[2:-1],
+        )
+        self.content_seen = False
+        self.saw_websocket = False
+        self.saw_guidance = False
+
+    def emit(self, record):
+        message = record.getMessage()
+        self.content_seen |= any(marker in message for marker in self.markers)
+        self.saw_websocket |= "Sending " in message and "mountain-session" in message
+        self.saw_guidance |= "Serving /api/russell_wall_whitewater/guidance/" in message
 
 
 def isolate(event, args):
@@ -201,7 +224,37 @@ async def core(root, stage, source, evidence, browser_python):
                     "refresh_token": rt.token,
                 }
             )
+        png = await hass.async_add_executor_job(
+            (source / "review/v0.6.0/sherpa-synthetic.png").read_bytes
+        )
+        probe = DebugProbe(png)
+        for name in (
+            "homeassistant.components.websocket_api.http.connection",
+            "homeassistant.helpers.http",
+            "homeassistant.components.http",
+            "aiohttp.access",
+        ):
+            logger = logging.getLogger(name)
+            logger.propagate = False
+            logger.addHandler(probe)
+            logger.setLevel(logging.DEBUG)
         async with aiohttp.ClientSession() as client:
+
+            async def guidance(product, account, status):
+                headers = (
+                    {}
+                    if account is None
+                    else {"Authorization": "Bearer " + tokens[account]["access_token"]}
+                )
+                async with client.get(
+                    origin + "/api/russell_wall_whitewater/guidance/" + product,
+                    headers=headers,
+                    ssl=ctx or True,
+                ) as response:
+                    assert response.status == status, (product, response.status, status)
+                    if status == 200:
+                        assert "no-store" in response.headers["Cache-Control"]
+                        return await response.json()
 
             async def connected(index):
                 sock = await client.ws_connect(
@@ -237,14 +290,16 @@ async def core(root, stage, source, evidence, browser_python):
             try:
                 sock = await connected(1)
                 before = counts.copy()
+                for product in ("bulletin", "sherpa", "123.png"):
+                    await guidance(product, None, 401)
+                    await guidance(product, 1, 403)
+                await guidance("unknown", 0, 404)
                 for i, op in enumerate(
                     (
                         "view",
                         "weather",
                         "refresh_status",
                         "refresh",
-                        "sherpa",
-                        "bulletin",
                         "image",
                     ),
                     1,
@@ -294,6 +349,18 @@ async def core(root, stage, source, evidence, browser_python):
                     and sample["result"]["mime"] == "image/webp"
                     and sample["result"]["data"]
                 )
+                before = counts.copy()
+                for ident, operation in enumerate(("bulletin", "sherpa", "image"), 5):
+                    msg = {
+                        "id": ident,
+                        "type": DOMAIN + "/request",
+                        "operation": operation,
+                    }
+                    if operation == "image":
+                        msg["key"] = "/v1/backcountry/sherpa/123.png"
+                    await sock.send_json(msg)
+                    assert not (await sock.receive_json())["success"]
+                assert counts == before
                 await sock.close()
                 child = await asyncio.create_subprocess_exec(
                     browser_python,
@@ -317,12 +384,29 @@ async def core(root, stage, source, evidence, browser_python):
                         await child.wait()
                 assert child.returncode == 0, "browser qualification failed"
                 print(stdout.decode().strip(), flush=True)
+                bulletin = await guidance("bulletin", 0, 200)
+                assert "Synthetic Kootenay bulletin" in json.dumps(bulletin)
+                sherpa = await guidance("sherpa", 0, 200)
+                graphic = await guidance(
+                    sherpa["body"]["data"]["image"].split("/")[-1], 0, 200
+                )
+                assert base64.b64decode(graphic["data"]) == png
+                assert (
+                    probe.saw_websocket
+                    and probe.saw_guidance
+                    and not probe.content_seen
+                ), (probe.saw_websocket, probe.saw_guidance, probe.content_seen)
+                print(
+                    "PASS active WebSocket and HTTP debug probes, no bulletin or Sherpa markers, exact graphic and no-store responses",
+                    flush=True,
+                )
                 refresh_token = hass.auth.async_get_refresh_token_by_token(
                     tokens[0]["refresh_token"]
                 )
                 assert refresh_token
                 hass.auth.async_remove_refresh_token(refresh_token)
                 before = counts.copy()
+                await guidance("bulletin", 0, 401)
                 async with client.ws_connect(
                     origin + "/api/websocket", ssl=ctx or True
                 ) as revoked:
@@ -344,7 +428,7 @@ async def core(root, stage, source, evidence, browser_python):
                 assert any(k[1].startswith(API + "cameras/") for k in counts)
                 assert any(k[1].startswith(API + "backcountry/sherpa/") for k in counts)
                 print(
-                    "PASS real Mountain reads and single user refresh; seven unlisted operations denied before upstream",
+                    "PASS real Mountain reads and single user refresh; unlisted HTTP and WebSocket operations denied before upstream",
                     flush=True,
                 )
             finally:
