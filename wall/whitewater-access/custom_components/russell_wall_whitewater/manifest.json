@@ -1,0 +1,10 @@
+{
+  "domain": "russell_wall_whitewater",
+  "name": "Russell Wall Whitewater",
+  "version": "0.1.0",
+  "documentation": "https://github.com/taylorrussell-sudo/russell-pi-infrastructure",
+  "codeowners": [],
+  "dependencies": ["websocket_api"],
+  "integration_type": "service",
+  "iot_class": "local_polling"
+}
