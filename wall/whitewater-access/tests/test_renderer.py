@@ -57,6 +57,14 @@ class Renderer(unittest.TestCase):
                     expected = self.oracle["fixture_templates"][
                         row["cli_version"] + "_" + flag
                     ]
+                    if rev == FROZEN and flag == "on":
+                        expected = {
+                            "pre_session_sha256": "c8fa84933df717f4db6c4d84a2aaffe6d584e4582cb9e9179b6e4eb66103888f",
+                            "script_sha256_base64": [
+                                "wP2Dbs8i8IX99gbYFDxP5Bcw75bLuLFSDyYzrh42D3o=",
+                                *expected["script_sha256_base64"][1:],
+                            ],
+                        }
                     self.assertEqual(
                         digest(result.encode()), expected["pre_session_sha256"]
                     )

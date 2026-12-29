@@ -90,7 +90,7 @@ http:
         text += f"  ssl_certificate: {root.parent}/cert.pem\n  ssl_key: {root.parent}/key.pem\n"
     text += "frontend:\nlovelace:\n  resource_mode: yaml\n  resources:\n    - url: /local/dock.js\n      type: module\n"
     if candidate:
-        text += f"    - url: /local/{RESOURCE}\n      type: module\n"
+        text += f"    - url: /local/{RESOURCE}?v=0.3.0\n      type: module\n"
     text += f"  dashboards:\n    {ROUTE}:\n      mode: yaml\n      title: Wall\n      filename: dashboard.yaml\n"
     if candidate:
         text += f"{DOMAIN}:\n  viewer_ids: !secret viewers\n"

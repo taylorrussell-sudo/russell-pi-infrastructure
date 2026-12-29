@@ -2,6 +2,13 @@
 const COMMAND = "russell_wall_whitewater/request";
 const nativeWall = location.origin === "http://127.0.0.1:8123";
 const cameraNames = ["lodge", "summit", "raven", "glory", "weatherstick"];
+const lapses = new Map([
+  ["lodge", ["Lodge", "https://webcams.skiwhitewater.com/webcams/time-lapse/lodge.gif"]],
+  ["summit", ["Summit", "https://webcams.skiwhitewater.com/webcams/time-lapse/summit.gif"]],
+  ["raven", ["Raven", "https://webcams.skiwhitewater.com/webcams/time-lapse/raven.gif"]],
+  ["glory", ["Glory", "https://webcams.skiwhitewater.com/webcams/time-lapse/glory.gif"]],
+  ["weatherstick", ["Snow Plot", "https://webcams.skiwhitewater.com/webcams/time-lapse/weatherstick.gif"]],
+]);
 const preferences = new Map([
   ["tab", /^(overview|forecast|webcams|avalanche|sources)$/],
   ["whitewater-mountain-theme-v1", /^(auto|light|dark)$/],
@@ -15,9 +22,10 @@ class WhitewaterCard extends HTMLElement {
     super();
     this.attachShadow({mode:"open"});
     this.sequence = 0;
-    this.onHide = () => this.clear();
+    this.onHide = () => this.clear(true);
+    this.disconnected = () => this.clear();
     this.onShow = () => this.start();
-    this.visibility = () => document.hidden ? this.clear() : this.start();
+    this.visibility = () => document.hidden ? this.onHide() : this.start();
     this.message = event => this.onMessage(event);
     this.resize = () => this.sizeFrame();
   }
@@ -86,17 +94,24 @@ class WhitewaterCard extends HTMLElement {
     const c = this.current?.connection;
     if (!c || nativeWall || this.subscribed === c) return;
     this.subscribed = c;
-    c.addEventListener("disconnected", this.onHide);
+    c.addEventListener("disconnected", this.disconnected);
     c.addEventListener("ready", this.onShow);
   }
 
   detach() {
-    this.subscribed?.removeEventListener("disconnected", this.onHide);
+    this.subscribed?.removeEventListener("disconnected", this.disconnected);
     this.subscribed?.removeEventListener("ready", this.onShow);
     this.subscribed = null;
   }
 
-  clear() {
+  clear(hidden = false) {
+    // Preserve only an enlarged selection across visibility teardown, never
+    // the authorization, port, prompt or navigation itself.
+    const resume = hidden ? this.returnCamera : undefined;
+    this.endLapse();
+    this.returnCamera = resume;
+    this.lapseTemplate = null;
+    this.checking = false;
     this.sequence++;
     this.port?.close();
     this.port = null;
@@ -170,8 +185,102 @@ class WhitewaterCard extends HTMLElement {
     }
   }
 
+  endLapse() {
+    clearTimeout(this.expiry);
+    this.offer?.dialog?.remove();
+    this.offer = null;
+    this.returnCamera = undefined;
+  }
+
+  active(port) {
+    return !nativeWall && port && this.port === port && this.phase === "ready" &&
+      this.isConnected && !document.hidden && this.current?.connection.connected &&
+      this.current.user && this.lapseTemplate;
+  }
+
+  async timeLapse(port, msg) {
+    const destination = lapses.get(msg.key);
+    if (!destination || typeof msg.enlarged !== "boolean" || Object.keys(msg).length !== 3 ||
+        !this.active(port) || this.offer || this.checking || performance.now() < this.nextCheck) return;
+    // Recheck access and opt-in through the existing bounded, authenticated
+    // view operation. A delayed reply must never revive a dismissed offer.
+    const offer = this.offer = {};
+    this.checking = true;
+    this.nextCheck = performance.now() + 1000;
+    try {
+      const current = await this.current.callWS({type:COMMAND, operation:"view"});
+      if (this.port !== port) return;
+      if (current !== this.lapseTemplate) {
+        this.clear();
+        this.start();
+        return;
+      }
+    } catch (err) {
+      if (this.port === port && err?.code === "unauthorized") this.fail(true);
+      if (this.offer === offer) this.endLapse();
+      return;
+    } finally {
+      if (this.port === port) this.checking = false;
+    }
+    if (this.offer !== offer || !this.active(port)) return;
+    const dialog = offer.dialog = document.createElement("dialog");
+    if (!dialog.showModal) return this.endLapse();
+    const [label, url] = destination;
+    dialog.setAttribute("aria-labelledby","lapse-title");
+    dialog.innerHTML = `
+      <style>
+        dialog {box-sizing:border-box;width:min(360px,92vw);border:1px solid #8595a455;
+          border-radius:18px;padding:22px;background:var(--card-background-color,#fff);
+          color:var(--primary-text-color,#182933);font:16px/1.45 system-ui,sans-serif}
+        dialog::backdrop {background:#0b1826d9;backdrop-filter:blur(8px)}
+        h2 {font-size:22px;margin:0}
+        p {margin:6px 0 18px;overflow-wrap:anywhere}
+        button {background:none;color:inherit;border:none;border-radius:10px;
+          min-height:46px;padding:8px;font:inherit;cursor:pointer}
+        #open-lapse {background:#11628a;color:white;font-weight:600;width:100%}
+        footer {display:flex;flex-wrap:wrap;justify-content:space-between;margin-top:8px}
+      </style>
+      <h2 id="lapse-title"></h2>
+      <p>Opens webcams.skiwhitewater.com outside Home Assistant.</p>
+      <button id="open-lapse">Open time-lapse</button>
+      <footer><button id="copy-lapse">Copy link instead</button>
+        <button id="cancel-lapse" autofocus>Cancel</button></footer>`;
+    dialog.querySelector("h2").textContent = label + " time-lapse";
+    const cancel = () => {
+      if (this.offer !== offer) return;
+      this.endLapse();
+      port.postMessage({op:"lapse-cancel"});
+    };
+    dialog.oncancel = cancel;
+    dialog.querySelector("#cancel-lapse").onclick = cancel;
+    dialog.querySelector("#copy-lapse").onclick = () => this.endLapse();
+    const deadline = performance.now() + 20000;
+    this.expiry = setTimeout(() => this.endLapse(), 20000);
+    dialog.querySelector("#open-lapse").onclick = event => {
+      if (!event.isTrusted || !dialog.open || this.offer !== offer ||
+          !this.active(port) || performance.now() >= deadline) return;
+      this.endLapse();
+      // Keep the original manual fallback available even if a browser silently
+      // suppresses new windows. Only a real host click creates this anchor.
+      if (msg.enlarged) this.returnCamera = msg.key;
+      const link = document.createElement("a");
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.referrerPolicy = "no-referrer";
+      link.href = url;
+      link.click();
+    };
+    this.shadowRoot.append(dialog);
+    dialog.showModal();
+  }
+
   async deliver(port, msg) {
-    if (port !== this.port || !msg) return;
+    if (!port || port !== this.port || !msg) return;
+    if (msg.op === "time-lapse") return this.timeLapse(port, msg);
+    if (msg.op === "lapse-end") {
+      this.endLapse();
+      return;
+    }
     if (msg.op === "preference") {
       this.preference(msg.key, msg.value);
       return;
@@ -242,7 +351,11 @@ class WhitewaterCard extends HTMLElement {
       if (sequence !== this.sequence) return;
       this.nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), x=>x.toString(16).padStart(2,"0")).join("");
       const values = Array.from(preferences.keys(), k=>[k,this.preference(k)]).filter(([,v])=>v !== null);
-      const session = encodeURIComponent(JSON.stringify({nonce:this.nonce,origin:location.origin,preferences:values}));
+      if (template.includes('<meta name="mountain-time-lapse" content="1">') &&
+          template.includes('<body data-live data-whitewater-webcams>')) this.lapseTemplate = template;
+      const session = encodeURIComponent(JSON.stringify({nonce:this.nonce, origin:location.origin,
+        preferences:values, returnCamera:this.lapseTemplate ? this.returnCamera : undefined}));
+      this.returnCamera = undefined;
       const frame = this.frame = document.createElement("iframe");
       frame.title = "Whitewater Mountain";
       frame.setAttribute("sandbox","allow-scripts");

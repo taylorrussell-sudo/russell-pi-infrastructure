@@ -107,7 +107,7 @@ RENDERERS = {
     ("ed58f79c99417e12fd886027ed34446fc344654f164dda8ad42dc24b0d35aad1", SCRIPT_07): (
         adapt_07,
         True,
-        "7b02c26332923e83095f1e64d7e2c7512f50ff7c6415f50e51db4a290a2084f1",
+        "c8fa84933df717f4db6c4d84a2aaffe6d584e4582cb9e9179b6e4eb66103888f",
     ),
     ("677214638f5dec7d2aa06cbd8d464ae61a0dea568c126420780e95a6221123a7", SCRIPT_071): (
         adapt_07,
@@ -117,9 +117,45 @@ RENDERERS = {
     ("7610b8b66a28ae38bb958e3888e91841a2faa47d08c825dec99dabd3409cb1f4", SCRIPT_071): (
         adapt_07,
         True,
-        "b861d052ff6da5e7f925831e06fa8ec9f0343a7c2c7f40662df2bb9058408330",
+        "ea53fcbad8ce18bf6249d6925c3feb5010da569faa71aad0c79a95af3267497a",
     ),
 }
+
+
+# Only the two reviewed, opted-in 0.7 renderers have this camera UI. Observe
+# the existing copy dialog after Mountain handles the click. Never send a URL.
+LAPSE_HOOK = """
+  document.addEventListener('DOMContentLoaded', () => {
+    const fallback = $('external-link-dialog');
+    if (!liveResortStills || !fallback) return;
+    const returning = resortCameras.findIndex(c => c.key === settings.returnCamera);
+    if (returning >= 0 && ($('webcams').classList.contains('active') ||
+                           $('overview').classList.contains('active'))) {
+      dialogOrigin = $('webcams').classList.contains('active') ? galleryFrame : camhero;
+      dialogCam = returning;
+      cameraDialog.showModal();
+      renderCameraDialog();
+    }
+    document.addEventListener('click', event => {
+      if (!event.isTrusted || event.button !== 0 || !event.defaultPrevented || !fallback.open) return;
+      const enlarged = cameraDialog.open;
+      const gallery = $('webcams').classList.contains('active');
+      if (!gallery && !$('overview').classList.contains('active')) return;
+      const area = enlarged ? '#dialog-camera-links' : gallery ? '#gallery-history' : '#camlink';
+      const link = event.target.closest(area + ' a');
+      const camera = resortCameras[enlarged ? dialogCam : gallery ? galleryCam : cam];
+      if (!link || !camera) return;
+      const expected = resortImageHost + '/time-lapse/' + camera.key + '.gif';
+      if (link.getAttribute('href') === expected && $('external-link-address').value === expected) {
+        channel.port1.postMessage({op:'time-lapse', key:camera.key, enlarged});
+      }
+    });
+    fallback.addEventListener('close', () => channel.port1.postMessage({op:'lapse-end'}));
+    channel.port1.addEventListener('message', ({data}) => {
+      if (data.op === 'lapse-cancel' && fallback.open) fallback.close();
+    });
+  });
+"""
 
 
 def compile_view(raw, javascript, bridge):
@@ -167,6 +203,10 @@ def compile_view(raw, javascript, bridge):
         "<head>",
         '<head><meta name="mountain-session" content="@@MOUNTAIN_SESSION@@">',
     )
+    if webcams and adapt is adapt_07:
+        marker = "  const channel = new MessageChannel();"
+        bridge = once(bridge, marker, marker + LAPSE_HOOK)
+        page = once(page, "<head>", '<head><meta name="mountain-time-lapse" content="1">')
     page = page.replace("<script>", "<script>" + bridge + "</script><script>", 1)
     scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
     if len(scripts) != 5:
