@@ -1,14 +1,51 @@
-"""Compile only the two v0.6.0 live documents and their verified dashboard script."""
+"""Compile only reviewed Mountain HTTP entity pairs into pinned session-free views."""
 
 import base64
 import hashlib
 import re
 
-PAGES = {
-    "b19f2820b8f4eebf7926983d8b07a3ff3fda5f3bfb4b1a8f46df89163e6c7890": False,
-    "47357c82e7dd8e402dcd658a5fae4f6fa9837db85cd2de1aeca6586c16fbc6ec": True,
-}
-SCRIPT = "b9c1c41ce7d7ae169ea2ec92dadd4a22e8fdf7eb7d369c72976d19b4481f8b3f"
+# Mountain d114cfc (0.6.0) and 9d99190 (0.7.0). Hash before decoding.
+SCRIPT_06 = "b9c1c41ce7d7ae169ea2ec92dadd4a22e8fdf7eb7d369c72976d19b4481f8b3f"
+SCRIPT_07 = "abfe5889a4bd15d01f1c296ad7a7812a56470539e47db58ffc1612a1cd2fecb6"
+
+# Exact transport blocks, including indentation but excluding the following LF.
+NATIVE_07 = """  // Mountain transport v1 · begin
+  const platform = {
+    request(path, headers) {
+      const refresh = path === 'refresh-now';
+      return fetch(refresh ? '/v1/refresh' : path, {
+        method: refresh ? 'POST' : 'GET',
+        headers: refresh ? {'X-Mountain-Refresh': '1'} : headers,
+        cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000),
+      });
+    },
+    async graphic(path) {
+      const response = await fetch(path, {cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000)});
+      if (!response.ok) throw new Error('Graphic unavailable');
+      return response.blob();
+    },
+  };
+  // Mountain transport v1 · end"""
+AUTHENTICATED_07 = r"""  const platform = {
+    request: path => mountain.request(path),
+    async graphic(path) {
+      if (!/^\/v1\/backcountry\/sherpa\/[0-9]{1,11}\.png$/.test(path)) throw new Error('Invalid path');
+      const image = new Image();
+      try {
+        await mountain.loadImage(image, path);
+        const src = image.getAttribute('src') || '';
+        const prefix = 'data:image/png;base64,';
+        if (!src.startsWith(prefix) || src.length > 3333360) throw new Error('Invalid PNG');
+        return new Blob([Uint8Array.from(atob(src.slice(prefix.length)), c => c.charCodeAt(0))], {type:'image/png'});
+      } finally {
+        mountain.clearImage(image);
+      }
+    },
+  };"""
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
 
 
 def once(s, old, new):
@@ -17,11 +54,7 @@ def once(s, old, new):
     return s.replace(old, new)
 
 
-def compile_view(raw, javascript, bridge):
-    webcams = PAGES.get(hashlib.sha256(raw).hexdigest())
-    if webcams is None or hashlib.sha256(javascript).hexdigest() != SCRIPT:
-        raise ValueError("Unsupported Mountain release")
-    page, js = raw.decode(), javascript.decode()
+def adapt_06(js):
     js = once(
         js,
         "await fetch(path, {headers, cache: 'no-store', signal: AbortSignal.timeout(5000)})",
@@ -43,6 +76,47 @@ def compile_view(raw, javascript, bridge):
         "sherpaImage.src = graphic.image;",
         "mountain.loadImage(sherpaImage, graphic.image);",
     )
+    return js
+
+
+def adapt_07(js):
+    js = once(js, NATIVE_07, AUTHENTICATED_07)
+    if "fetch(" in js:
+        raise ValueError("Unexpected native request")
+    return js
+
+
+# (HTML, script) -> (adapter, webcams, complete template including ordered CSP)
+RENDERERS = {
+    ("b19f2820b8f4eebf7926983d8b07a3ff3fda5f3bfb4b1a8f46df89163e6c7890", SCRIPT_06): (
+        adapt_06,
+        False,
+        "0bff58687a2537624d58e15acc67e7ba77a0861486759bce9ca03d63654356e6",
+    ),
+    ("47357c82e7dd8e402dcd658a5fae4f6fa9837db85cd2de1aeca6586c16fbc6ec", SCRIPT_06): (
+        adapt_06,
+        True,
+        "308b789bb8e912db5328606fabe6ac41993a84767714497e0793d5723bfc14d5",
+    ),
+    ("526ddfeb248c7f76c11a653ddc91e5da52ff68b5ad4f036af73417f106bec44d", SCRIPT_07): (
+        adapt_07,
+        False,
+        "57baf59a2a8f6cb77019f15b42d34db12412500b1adb11182b1ec6a3d0864252",
+    ),
+    ("ed58f79c99417e12fd886027ed34446fc344654f164dda8ad42dc24b0d35aad1", SCRIPT_07): (
+        adapt_07,
+        True,
+        "7b02c26332923e83095f1e64d7e2c7512f50ff7c6415f50e51db4a290a2084f1",
+    ),
+}
+
+
+def compile_view(raw, javascript, bridge):
+    renderer = RENDERERS.get((digest(raw), digest(javascript)))
+    if renderer is None:
+        raise ValueError("Unsupported Mountain release")
+    adapt, webcams, expected = renderer
+    page, js = raw.decode(), adapt(javascript.decode())
     page = once(
         page,
         "const homeOrigin = 'http://127.0.0.1:8123';",
@@ -62,7 +136,9 @@ def compile_view(raw, javascript, bridge):
     page = once(page, "image.src = path;", "mountain.loadImage(image, path);")
     # The sandbox has no origin storage. Preserve only known UI selections and
     # the original per-camera cooldown clocks across recreation of the frame.
-    for store in ("sessionStorage", "localStorage"):
+    for store, count in (("sessionStorage", 1), ("localStorage", 2)):
+        if any(page.count(store + op) != count for op in (".getItem(", ".setItem(")):
+            raise ValueError("Unexpected preference inventory")
         page = page.replace(store + ".getItem(", "mountain.get(").replace(
             store + ".setItem(", "mountain.set("
         )
@@ -101,8 +177,14 @@ def compile_view(raw, javascript, bridge):
         + (camera.strip() or "'none'")
         + "; base-uri 'none'; form-action 'none'; object-src 'none'"
     )
-    return page.replace(
+    template = page.replace(
         "<head>",
         '<head><meta http-equiv="Content-Security-Policy" content="' + policy + '">',
         1,
     )
+    if (
+        template.count("@@MOUNTAIN_SESSION@@") != 1
+        or digest(template.encode()) != expected
+    ):
+        raise ValueError("Unexpected Mountain template")
+    return template

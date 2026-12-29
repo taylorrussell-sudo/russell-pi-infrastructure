@@ -51,9 +51,9 @@ def check(settings):
                 ):
                     state["cams"].append((path.path, r.request.resource_type))
                     r.fulfill(body=photo, content_type="image/jpeg")
-                elif url.startswith(origin + "/") and not path.path.startswith("/v1/"):
-                    r.continue_()
-                elif native and url.startswith(upstream + "/"):
+                elif (
+                    url.startswith(origin + "/") and not path.path.startswith("/v1/")
+                ) or (native and url.startswith(upstream + "/")):
                     r.continue_()
                 elif (
                     r.request.frame == r.request.frame.page.main_frame
@@ -84,6 +84,9 @@ def check(settings):
                                 get:()=>({effectiveTheme:mode}),set:m=>{mode=m;for(const f of subs)f()},
                                 subscribe:f=>{subs.add(f);f();return ()=>subs.delete(f)}};}"""
             )
+            if not native and not tls:
+                # Exercise manual selection when both browser copy APIs are unavailable.
+                ctx.add_init_script("document.execCommand = () => false")
             page = ctx.new_page()
             page.goto(
                 origin + "/wall-integration-test/whitewater",
@@ -96,9 +99,15 @@ def check(settings):
         assert page.evaluate("window.isSecureContext") == tls
         selector = 'iframe[title="Whitewater Mountain"]'
         frame = page.frame_locator(selector)
+        expect(page.locator(selector)).to_have_attribute(
+            "sandbox", "allow-scripts", timeout=20000
+        )
         snow = frame.locator("#reported-snow")
         expect(snow).to_contain_text("65 cm", timeout=20000)
         expect(snow).to_contain_text("17")
+        expect(snow).to_contain_text("22")
+        candidate = settings["candidate"]
+        expect(frame.locator("#report-tier")).to_have_count(int(candidate))
         expect(frame.locator("html")).to_have_attribute("data-theme", "light")
         page.evaluate("window.__russellWallThemeSettingsV1.set('dark')")
         expect(frame.locator("html")).to_have_attribute("data-theme", "dark")
@@ -109,6 +118,40 @@ def check(settings):
         assert box and dock and box["y"] + box["height"] <= dock["y"] + 1, (box, dock)
         if not tls:
             page.screenshot(path=evidence / "mobile-overview.jpg", quality=75)
+
+        if candidate and not tls:
+            for label, width, height in (
+                ("wall", 1920, 1080),
+                ("desktop", 1440, 900),
+                ("phone", 390, 844),
+            ):
+                page.set_viewport_size({"width": width, "height": height})
+                # Wait for Lovelace to finish adding/removing its 256px sidebar.
+                # Otherwise a resized capture can show the previous frame width.
+                frame_width = width if label == "phone" else width - 256
+                expect(page.locator(selector)).to_have_css("width", f"{frame_width}px")
+                for theme in ("dark", "light"):
+                    page.evaluate(
+                        "t=>window.__russellWallThemeSettingsV1.set(t)", theme
+                    )
+                    expect(frame.locator("html")).to_have_attribute("data-theme", theme)
+                    frame.locator("html").evaluate(
+                        "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
+                    )
+                    page.screenshot(
+                        path=evidence / f"{label}-{theme}.jpg", animations="disabled"
+                    )
+                    assert frame.locator("html").evaluate(
+                        "e=>e.scrollWidth <= e.clientWidth+1"
+                    )
+                    box = page.locator(selector).bounding_box()
+                    dock = page.locator("navbar-card .navbar").bounding_box()
+                    assert box["y"] + box["height"] <= dock["y"] + 1
+            for detail in ("snow-detail", "profile-detail"):
+                frame.locator(f'#overview [data-open-detail="{detail}"]').first.click()
+                expect(frame.locator("#" + detail)).to_be_visible()
+                page.screenshot(path=evidence / f"{detail}.jpg")
+                frame.locator(f"#{detail} [data-close-detail]").click()
 
         def tab(name):
             control = frame.locator('button[data-tab="' + name + '"]')
@@ -123,6 +166,38 @@ def check(settings):
         enlarge.click()
         expect(frame.locator("#camera-dialog")).to_be_visible()
         frame.locator("#camera-dialog [data-close-camera]").click()
+        if candidate:
+            for index, key in enumerate(
+                ("lodge", "summit", "raven", "glory", "weatherstick")
+            ):
+                frame.locator(f'[data-gallery-cam="{index}"]').click()
+                link = frame.locator('#gallery-history a[href$=".gif"]')
+                link.click()
+                address = frame.locator("#external-link-address")
+                expect(address).to_have_value(
+                    f"https://webcams.skiwhitewater.com/webcams/time-lapse/{key}.gif"
+                )
+                expect(address).to_have_attribute("readonly", "")
+                if index == 0:
+                    frame.locator("#external-link-copy").click()
+                    expect(frame.locator("#external-link-status")).to_have_text(
+                        re.compile("Link copied|Address selected")
+                    )
+                    if not tls:
+                        expect(frame.locator("#external-link-status")).to_contain_text(
+                            "Address selected"
+                        )
+                        assert address.evaluate(
+                            "e=>e.selectionStart===0 && e.selectionEnd===e.value.length"
+                        )
+                        page.screenshot(path=evidence / "manual-address.jpg")
+                frame.locator("#external-link-close").click()
+                expect(link).to_be_focused()
+                assert len(ctx.pages) == 1
+            frame.locator('[data-gallery-cam="0"]').click()
+            frame.locator("#road-frame [data-enlarge]").click()
+            expect(frame.locator('#camera-dialog a[href$=".gif"]')).to_have_count(0)
+            frame.locator("#camera-dialog [data-close-camera]").click()
         frame.locator("#refresh-images").click()
         expect(frame.locator("#road-frame img")).to_be_visible()
         tab("avalanche")
@@ -131,7 +206,11 @@ def check(settings):
         )
         frame.locator("#sherpa-open").click()
         expect(frame.locator("#sherpa-image")).to_be_visible()
-        assert frame.locator("#sherpa-image").evaluate("i=>i.naturalWidth>0")
+        assert frame.locator("#sherpa-image").evaluate(
+            "i=>(i.naturalWidth ?? i.width)>0"
+        )
+        if candidate and not tls:
+            page.screenshot(path=evidence / "sherpa.jpg")
         frame.locator("#sherpa-detail [data-close-detail]").click()
         if not tls:
             page.screenshot(path=evidence / "mobile-guidance.jpg", quality=75)
