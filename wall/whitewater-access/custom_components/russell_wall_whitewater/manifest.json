@@ -1,7 +1,7 @@
 {
   "domain": "russell_wall_whitewater",
   "name": "Russell Wall Whitewater",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "documentation": "https://github.com/taylorrussell-sudo/russell-pi-infrastructure",
   "codeowners": [],
   "dependencies": ["http", "websocket_api"],
