@@ -29,7 +29,7 @@ from homeassistant.const import __version__
 PACKAGE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE.parent / "calendar-access/tests"))
 from recovery import RecoveryLab
-from served import BASE, FROZEN, entities
+from served import BASE, FROZEN, PATCH, entities
 
 DOMAIN = "russell_wall_whitewater"
 API = "/v1/"
@@ -193,7 +193,7 @@ def serve_mountain(source):
 async def check_views(hass, sock, api, counts, repo):
     """Replay actual entities across upgrades on one authenticated connection."""
     pairs = {}
-    for rev in (BASE, FROZEN):
+    for rev in (BASE, FROZEN, PATCH):
         pairs[rev] = await hass.async_add_executor_job(entities, repo, rev)
     ident = 0
 
@@ -224,11 +224,12 @@ async def check_views(hass, sock, api, counts, repo):
             assert counts - before == {("GET", "/"): 1, ("GET", "/dashboard.js"): 1}
 
     try:
-        for selected, other in ((BASE, FROZEN), (FROZEN, BASE)):
+        for selected in (BASE, FROZEN, PATCH, FROZEN):
             for flag, (html, js) in pairs[selected].items():
                 await attempt(html, js, True)
-                await attempt(html, pairs[other][flag][1], False)
-                await attempt(*pairs[other][flag], True)
+                for other in pairs:
+                    if other != selected:
+                        await attempt(html, pairs[other][flag][1], False)
         html, js = pairs[FROZEN]["on"]
         await attempt(html, js, False, status=302)
         await attempt(html, js, False, mime="text/plain")
@@ -484,7 +485,10 @@ async def core(root, stage, source, evidence, browser_python):
                 )
                 payload = {
                     "candidate": hashlib.sha256(script).hexdigest()
-                    == "abfe5889a4bd15d01f1c296ad7a7812a56470539e47db58ffc1612a1cd2fecb6",
+                    in {
+                        "abfe5889a4bd15d01f1c296ad7a7812a56470539e47db58ffc1612a1cd2fecb6",
+                        "24cb9637137bf1629202e0da062aaa7d04aa7ef90bd0c9333308bbfeec5ecb36",
+                    },
                     "tls": tls,
                     "tokens": tokens,
                     "source": str(source),

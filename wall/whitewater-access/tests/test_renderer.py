@@ -1,4 +1,4 @@
-"""Run with MOUNTAIN pointing at a read-only clone containing the PR #43 history."""
+"""Run with MOUNTAIN pointing at a read-only clone containing the PR #44 history."""
 
 import base64
 import hashlib
@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from served import BASE, FROZEN, REVIEW, SUPERSEDED, entities
+from served import BASE, FROZEN, PATCH, PATCH_REVIEW, MERGED, REVIEW, SUPERSEDED, entities
 
 COMPONENT = (
     Path(__file__).resolve().parents[1] / "custom_components/russell_wall_whitewater"
@@ -36,12 +36,12 @@ def digest(body):
 class Renderer(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.served = {rev: entities(REPO, rev) for rev in (BASE, FROZEN, SUPERSEDED)}
+        cls.served = {rev: entities(REPO, rev) for rev in (BASE, FROZEN, PATCH, SUPERSEDED)}
         cls.oracle = json.loads(reference("host-reference.json"))
         cls.release = json.loads(reference("release.json"))
 
     def test_transition_and_rollback(self):
-        self.assertEqual(len(view.RENDERERS), 4)
+        self.assertEqual(len(view.RENDERERS), 6)
         for rev, key in (
             (BASE, "accepted_and_rollback"),
             (FROZEN, "candidate"),
@@ -85,6 +85,24 @@ class Renderer(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             view.compile_view(page, scripts["off"][1], BRIDGE)
 
+    def test_patch_contract(self):
+        for rev in (PATCH_REVIEW, MERGED):
+            subprocess.run(["git", "-C", REPO, "diff", "--exit-code", PATCH, rev,
+                            "--", "index.html", "mountain_service", "poc"], check=True)
+        release = json.loads(subprocess.check_output([
+            "git", "-C", REPO, "show", PATCH_REVIEW+":review/v0.7.1/release.json"
+        ]))["candidate"]
+        self.assertEqual(release["commit"], PATCH)
+        for flag, (raw, js) in self.served[PATCH].items():
+            for name, body in (("html_"+flag, raw), ("dashboard_js", js)):
+                self.assertEqual(len(body), release["served_bytes"][name])
+                self.assertEqual(digest(body), release["sha256"][name])
+            result = view.compile_view(raw, js, BRIDGE)
+            self.assertEqual(result.count("'sha256-"), 5)
+            self.assertEqual(result.count("@@MOUNTAIN_SESSION@@"), 1)
+            self.assertEqual("connect-src https://webcams." in result, flag == "on")
+            self.assertNotRegex(result, r"(local|session)Storage\.")
+
     def test_blocks(self):
         pins = json.loads(reference("manifest.json"))
         self.assertEqual(digest(view.NATIVE_07.encode()), pins["native_block"])
@@ -118,7 +136,7 @@ class Renderer(unittest.TestCase):
                 view.adapt_07(script)
 
     def test_byte_drift(self):
-        for rev in (BASE, FROZEN):
+        for rev in (BASE, FROZEN, PATCH):
             for page, js in self.served[rev].values():
                 for change in (
                     lambda b: b[:-1],

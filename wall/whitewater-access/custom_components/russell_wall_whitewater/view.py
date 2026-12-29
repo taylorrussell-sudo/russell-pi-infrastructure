@@ -4,7 +4,8 @@ import base64
 import hashlib
 import re
 
-# Mountain d114cfc (0.6.0) and 9d99190 (0.7.0). Hash before decoding.
+# Mountain d114cfc (0.6.0), 9d99190 (0.7.0) and 55bc4b5 (0.7.1). Hash before decoding.
+SCRIPT_071 = "24cb9637137bf1629202e0da062aaa7d04aa7ef90bd0c9333308bbfeec5ecb36"
 SCRIPT_06 = "b9c1c41ce7d7ae169ea2ec92dadd4a22e8fdf7eb7d369c72976d19b4481f8b3f"
 SCRIPT_07 = "abfe5889a4bd15d01f1c296ad7a7812a56470539e47db58ffc1612a1cd2fecb6"
 
@@ -107,6 +108,16 @@ RENDERERS = {
         adapt_07,
         True,
         "7b02c26332923e83095f1e64d7e2c7512f50ff7c6415f50e51db4a290a2084f1",
+    ),
+    ("677214638f5dec7d2aa06cbd8d464ae61a0dea568c126420780e95a6221123a7", SCRIPT_071): (
+        adapt_07,
+        False,
+        "671928f2047bfafd5e516906ec8b03e62f072fea29f4be41b5cdd7788bafd546",
+    ),
+    ("7610b8b66a28ae38bb958e3888e91841a2faa47d08c825dec99dabd3409cb1f4", SCRIPT_071): (
+        adapt_07,
+        True,
+        "b861d052ff6da5e7f925831e06fa8ec9f0343a7c2c7f40662df2bb9058408330",
     ),
 }
 
