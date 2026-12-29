@@ -2,9 +2,11 @@
 
 import asyncio
 import base64
+import hashlib
 import ipaddress
 import json
 import logging
+import os
 import runpy
 import shutil
 import ssl
@@ -15,7 +17,7 @@ from collections import Counter
 from email.utils import formatdate
 from functools import partial
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 
 import aiohttp
 import ifaddr
@@ -27,6 +29,7 @@ from homeassistant.const import __version__
 PACKAGE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE.parent / "calendar-access/tests"))
 from recovery import RecoveryLab
+from served import BASE, FROZEN, entities
 
 DOMAIN = "russell_wall_whitewater"
 API = "/v1/"
@@ -58,9 +61,12 @@ class DebugProbe(logging.Handler):
 
 
 def isolate(event, args):
-    if event in ("socket.connect", "socket.sendto") and isinstance(args[1], tuple):
-        if not ipaddress.ip_address(args[1][0]).is_loopback:
-            raise PermissionError("Local fixture only")
+    if (
+        event in ("socket.connect", "socket.sendto")
+        and isinstance(args[1], tuple)
+        and not ipaddress.ip_address(args[1][0]).is_loopback
+    ):
+        raise PermissionError("Local fixture only")
 
 
 def configuration(root, candidate, tls=False):
@@ -143,6 +149,11 @@ def serve_mountain(source):
                 self.server, "changed_release", False
             ):
                 data += b"\n// fixture release change"
+            if self.path in self.server.overrides:
+                status, data, content_type = self.server.overrides[self.path]
+            if self.path in self.server.held:
+                self.server.held[self.path].set()
+                assert self.server.release.wait(15)
             super().send_content(status, data, content_type, *args, **kwargs)
 
         def do_GET(self):
@@ -169,11 +180,91 @@ def serve_mountain(source):
     api.backcountry = backcountry.Backcountry(
         api.clock, bulletins=True, sherpa=True, fetch=guidance
     )
+    api.overrides = {}
+    api.held = {}
+    api.release = Event()
     api.whitewater_webcams = True
     api.frame_parents[ADDRESS.rstrip("/")] = {WALL}
     thread = Thread(target=api.serve_forever, daemon=True)
     thread.start()
     return manager, api, thread, counts
+
+
+async def check_views(hass, sock, api, counts, repo):
+    """Replay actual entities across upgrades on one authenticated connection."""
+    pairs = {}
+    for rev in (BASE, FROZEN):
+        pairs[rev] = await hass.async_add_executor_job(entities, repo, rev)
+    ident = 0
+
+    async def attempt(html, js, valid, *, status=200, mime="text/html"):
+        nonlocal ident
+        ident += 1
+        api.overrides = {
+            "/": (status, html, mime),
+            "/dashboard.js": (200, js, "text/javascript"),
+        }
+        before = counts.copy()
+        await sock.send_json(
+            {"id": ident, "type": DOMAIN + "/request", "operation": "view"}
+        )
+        answer = await sock.receive_json()
+        assert answer["success"] is valid
+        if not valid:
+            assert answer["error"] == {
+                "code": "unavailable",
+                "message": "Whitewater unavailable",
+            }
+        if (
+            status == 200
+            and mime == "text/html"
+            and len(html) <= 300_000
+            and len(js) <= 120_000
+        ):
+            assert counts - before == {("GET", "/"): 1, ("GET", "/dashboard.js"): 1}
+
+    try:
+        for selected, other in ((BASE, FROZEN), (FROZEN, BASE)):
+            for flag, (html, js) in pairs[selected].items():
+                await attempt(html, js, True)
+                await attempt(html, pairs[other][flag][1], False)
+                await attempt(*pairs[other][flag], True)
+        html, js = pairs[FROZEN]["on"]
+        await attempt(html, js, False, status=302)
+        await attempt(html, js, False, mime="text/plain")
+        await attempt(b"x" * 300_001, js, False)
+        await attempt(html, b"x" * 120_001, False)
+        await attempt(*pairs[BASE]["on"], True)
+    finally:
+        api.overrides = {}
+        await sock.close()
+    print(
+        "PASS fresh paired reads through Core, both directions, MIME, status and size faults",
+        flush=True,
+    )
+
+
+async def check_limits(sock, api, guidance):
+    """Hold six reads, verify the shared ceiling, then let the upstream deadline fire."""
+    api.held = {"/v1/weather": Event()}
+    try:
+        for ident in range(1, 8):
+            await sock.send_json(
+                {"id": ident, "type": DOMAIN + "/request", "operation": "weather"}
+            )
+        assert (await sock.receive_json(timeout=5))["error"]["code"] == "busy"
+        await guidance("bulletin", 0, 503)
+        for _ in range(6):
+            assert (await sock.receive_json(timeout=11))["error"][
+                "code"
+            ] == "unavailable"
+    finally:
+        api.release.set()
+        api.held = {}
+        await sock.close()
+    print(
+        "PASS six shared slots, busy denial and redacted upstream timeouts", flush=True
+    )
 
 
 async def core(root, stage, source, evidence, browser_python):
@@ -294,6 +385,8 @@ async def core(root, stage, source, evidence, browser_python):
                     await guidance(product, None, 401)
                     await guidance(product, 1, 403)
                 await guidance("unknown", 0, 404)
+                await guidance("bulletin?extra=1", 0, 403)
+                await guidance("123456789012.png", 0, 404)
                 for i, op in enumerate(
                     (
                         "view",
@@ -350,25 +443,48 @@ async def core(root, stage, source, evidence, browser_python):
                     and sample["result"]["data"]
                 )
                 before = counts.copy()
-                for ident, operation in enumerate(("bulletin", "sherpa", "image"), 5):
+                for ident, (operation, key) in enumerate(
+                    (
+                        ("bulletin", None),
+                        ("sherpa", None),
+                        ("image", "/v1/backcountry/sherpa/123.png"),
+                        ("image", "https://example.test/still.jpg"),
+                        (
+                            "image",
+                            "/v1/cameras/drivebc_whitewater/" + "a" * 64 + ".jpg?extra",
+                        ),
+                    ),
+                    5,
+                ):
                     msg = {
                         "id": ident,
                         "type": DOMAIN + "/request",
                         "operation": operation,
                     }
                     if operation == "image":
-                        msg["key"] = "/v1/backcountry/sherpa/123.png"
+                        msg["key"] = key
                     await sock.send_json(msg)
                     assert not (await sock.receive_json())["success"]
                 assert counts == before
                 await sock.close()
+                if os.getenv("MOUNTAIN"):
+                    await check_views(
+                        hass, await connected(0), api, counts, os.environ["MOUNTAIN"]
+                    )
+                if not tls:
+                    await check_limits(await connected(0), api, guidance)
                 child = await asyncio.create_subprocess_exec(
                     browser_python,
                     str(PACKAGE / "tests/browser.py"),
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                 )
+                script = await hass.async_add_executor_job(
+                    (source / "mountain_service/dashboard.js").read_bytes
+                )
                 payload = {
+                    "candidate": hashlib.sha256(script).hexdigest()
+                    == "abfe5889a4bd15d01f1c296ad7a7812a56470539e47db58ffc1612a1cd2fecb6",
                     "tls": tls,
                     "tokens": tokens,
                     "source": str(source),
@@ -404,6 +520,32 @@ async def core(root, stage, source, evidence, browser_python):
                     tokens[0]["refresh_token"]
                 )
                 assert refresh_token
+                # Hold both deliveries after upstream I/O starts. Disable the
+                # disposable viewer in memory, then independently revoke its token.
+                api.release = Event()
+                api.held = {"/v1/weather": Event(), "/v1/backcountry/bulletin": Event()}
+                sock = await connected(0)
+                await sock.send_json(
+                    {"id": 1, "type": DOMAIN + "/request", "operation": "weather"}
+                )
+                delayed = asyncio.create_task(guidance("bulletin", 0, 403))
+                try:
+                    for started in api.held.values():
+                        assert await hass.async_add_executor_job(started.wait, 5)
+                    users["Household"].is_active = False
+                    api.release.set()
+                    assert (await sock.receive_json())["error"][
+                        "code"
+                    ] == "unauthorized"
+                    await delayed
+                finally:
+                    api.release.set()
+                    users["Household"].is_active = True
+                    await sock.close()
+                print(
+                    "PASS viewer disabled during weather and bulletin reads, both withheld",
+                    flush=True,
+                )
                 hass.auth.async_remove_refresh_token(refresh_token)
                 before = counts.copy()
                 await guidance("bulletin", 0, 401)

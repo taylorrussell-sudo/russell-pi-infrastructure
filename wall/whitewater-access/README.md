@@ -8,9 +8,13 @@ Core checks a private list of household user IDs and the active HA session on ea
 
 The public HA resource contains the card code. The Mountain document, weather, refresh and road camera use authenticated HA WebSocket messages. Core can log WebSocket responses at debug level. The card therefore uses HA’s authenticated HTTP client for the avalanche bulletin, Sherpa metadata and graphic. The dedicated GET route under `/api/russell_wall_whitewater/guidance/` accepts only `bulletin`, `sherpa` and a numeric Sherpa PNG filename. It checks the household account and session before retrieval and again before delivery, rejects query strings and marks successful responses `private, no-store`. The embedded Mountain document runs in an opaque sandbox with hash-pinned scripts. It receives results over its own message channel and has no HA token. The existing opt-in resort stills load directly from the approved HTTPS camera host with the Mountain renderer’s own cooldown. The bridge stores no provider data on disk.
 
-The backend verifies the served v0.6.0 HTML (with either resort-camera setting) and dashboard script before adapting them in memory. A future Mountain renderer release requires verifying new hashes and adaptation points before enabling it on mobile. A rejected release produces a retryable status in the tab.
+Version 0.2.0 accepts only the reviewed pairs of served HTML and JavaScript for Mountain v0.6.0 and the frozen v0.7.0, each with webcams off or on. It verifies the entire compiled template, including its CSP, before returning it. A future Mountain renderer release requires verifying new hashes and adaptation points before enabling it on mobile. A rejected release produces a retryable status in the tab.
 
-## Installation and reversal after review
+## Existing installation (0.1.1 → 0.2.0)
+
+Use the [WW-06B release matrix, qualification and upgrade handoff](handoff-2026-12-28.md). Replace only the compiler and component manifest and restart Core after validation. Keep the registered 0.1.1 card module and all existing configuration. The procedure below is for first installation only.
+
+## First installation and full removal after review
 
 1. Read back the saved Whitewater view, adjacent dock, HA resource inventory and Mountain release. Use the existing wall’s kiosk origin and verify its native iframe. Record whether the optional external viewer recognizes that iframe after wrapping it in the custom card.
 2. Before altering production, identify an encrypted checkpoint covering the private HA dashboard, resource registration, configuration, secrets and the pinned Mountain release. Restore those paths privately and compare with the running versions. Record the exact checkpoint and a reversible copy of the original view.
@@ -27,12 +31,4 @@ russell_wall_whitewater:
 
 ## Reproduce qualification
 
-Use a disposable Linux environment with Home Assistant 2026.10.2 and its frontend dependencies, a separate Python with Playwright and Chromium, OpenSSL and Restic. Keep the sibling `wall/calendar-access/tests/recovery.py` available. Check out the private Mountain source at `d114cfc567e660edf4edf35c2a7982280dad5a2c`. Ports 8123, 8766 and 18443 on loopback must be free.
-
-```sh
-CHROMIUM=/path/to/chromium RESTIC=/path/to/restic \
-  /path/to/ha-python wall/whitewater-access/tests/lab.py run \
-  /path/to/whitewater-mountain /path/to/playwright-python /tmp/whitewater-evidence
-```
-
-The lab creates temporary HA users, an encrypted test repository and synthetic weather and camera fixtures. It boots the restored candidate over HTTP and TLS and boots the restored previous configuration. It needs no production credentials or provider network access.
+See the [dual-host lab instructions](handoff-2026-12-28.md#reproduction) and the [original installation lab](qualification-2026-12-27.md). Run only in a disposable environment.
