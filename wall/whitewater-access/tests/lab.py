@@ -69,7 +69,7 @@ def isolate(event, args):
         raise PermissionError("Local fixture only")
 
 
-def configuration(root, candidate, tls=False):
+def configuration(root, candidate, tls=False, module="0.3.0"):
     text = """homeassistant:
   name: Fixture
   latitude: 0
@@ -90,7 +90,7 @@ http:
         text += f"  ssl_certificate: {root.parent}/cert.pem\n  ssl_key: {root.parent}/key.pem\n"
     text += "frontend:\nlovelace:\n  resource_mode: yaml\n  resources:\n    - url: /local/dock.js\n      type: module\n"
     if candidate:
-        text += f"    - url: /local/{RESOURCE}?v=0.3.0\n      type: module\n"
+        text += f"    - url: /local/{RESOURCE}?v={module}\n      type: module\n"
     text += f"  dashboards:\n    {ROUTE}:\n      mode: yaml\n      title: Wall\n      filename: dashboard.yaml\n"
     if candidate:
         text += f"{DOMAIN}:\n  viewer_ids: !secret viewers\n"
@@ -380,6 +380,17 @@ async def core(root, stage, source, evidence, browser_python):
                 serve_mountain, source
             )
             try:
+                if stage == "previous":
+                    sock = await connected(0)
+                    await sock.send_json({"id": 1, "type": DOMAIN + "/request", "operation": "view"})
+                    result = await sock.receive_json()
+                    assert result["success"]
+                    assert hashlib.sha256(result["result"].encode()).hexdigest() == (
+                        "7b02c26332923e83095f1e64d7e2c7512f50ff7c6415f50e51db4a290a2084f1"
+                    )
+                    await sock.close()
+                    print("PASS restored 0.2.0 serves the exact 0.7.0 enabled template", flush=True)
+                    return
                 sock = await connected(1)
                 before = counts.copy()
                 for product in ("bulletin", "sherpa", "123.png"):
@@ -588,7 +599,7 @@ async def core(root, stage, source, evidence, browser_python):
 def main():
     stage, root_or_source, browser_python, evidence = sys.argv[1:5]
     evidence = Path(evidence).resolve()
-    if stage != "run":
+    if stage not in ("run", "upgrade"):
         with asyncio.Runner(loop_factory=runner.create_event_loop) as loop:
             loop.run(
                 core(
@@ -644,11 +655,24 @@ def main():
 
         configuration(root, False)
         boot("seed", root)
+        if stage == "upgrade":
+            # Recreate the installed 0.2.0 package from the verified merge.
+            component = Path("custom_components") / DOMAIN
+            for name in ("manifest.json", "view.py", "__init__.py", "bridge.js", RESOURCE):
+                path = Path("frontend") / name if name == RESOURCE else component / name
+                target = root / "www" / RESOURCE if name == RESOURCE else root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(subprocess.check_output([
+                    "git", "--no-replace-objects", "show",
+                    f"a367ec0220c260a00639d1f82ea3f8102f69f872:wall/whitewater-access/{path}",
+                ], cwd=PACKAGE))
+            configuration(root, True, module="0.1.1")
         recovery = RecoveryLab(tmp)
         recovery.verify(root, tmp / "baseline")
         shutil.copytree(
             PACKAGE / "custom_components" / DOMAIN,
             root / "custom_components" / DOMAIN,
+            dirs_exist_ok=True,
             ignore=shutil.ignore_patterns("__pycache__"),
         )
         shutil.copyfile(PACKAGE / "frontend" / RESOURCE, root / "www" / RESOURCE)
@@ -693,7 +717,7 @@ def main():
         )
         configuration(secure, True, tls=True)
         boot("https", secure)
-        boot("rollback", tmp / "baseline")
+        boot("previous" if stage == "upgrade" else "rollback", tmp / "baseline")
 
 
 if __name__ == "__main__":

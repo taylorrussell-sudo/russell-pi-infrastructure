@@ -65,7 +65,7 @@ class Navigation(unittest.TestCase):
         def route(r):
             req = r.request
             if req.url == "https://wall.test/":
-                r.fulfill(content_type="text/html", body="""<!doctype html>
+                r.fulfill(content_type="text/html", body="""<!doctype html><meta charset="utf-8">
                   <style>body{margin:0;padding:50px 0 0;background:#15334a}
                   header{position:absolute;top:14px;left:18px;color:white;font:16px system-ui}
                   </style><body><header>Whitewater · Synthetic household</header></body>""")

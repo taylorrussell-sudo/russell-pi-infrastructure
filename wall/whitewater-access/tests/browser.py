@@ -174,6 +174,8 @@ def check(settings):
                 link = frame.locator('#gallery-history a[href$=".gif"]')
                 link.click()
                 expect(page.locator("#open-lapse")).to_be_visible()
+                if index == 0 and not tls:
+                    page.screenshot(path=evidence / "host-confirmation.jpg", quality=90)
                 page.locator("#copy-lapse").click()
                 page.wait_for_timeout(1050)  # host recheck cooldown
                 address = frame.locator("#external-link-address")
