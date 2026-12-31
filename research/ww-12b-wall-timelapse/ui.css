@@ -1,0 +1,37 @@
+* {box-sizing:border-box}
+:root {color-scheme:dark; font:17px/1.4 system-ui,sans-serif; background:#0a1a26; color:#edf8f8}
+body {margin:0}
+main,dialog {width:min(96%,980px); margin:0 auto}
+main {padding:2vh 12px}
+header,.row,nav {display:flex; align-items:center; gap:10px; flex-wrap:wrap}
+header,.row {justify-content:space-between}
+header {padding:4px 0 14px; border-bottom:1px solid #345061; margin-bottom:16px}
+header strong {font-size:1.27rem; letter-spacing:-.03em}
+header span,small {color:#a3c1cc; font-size:.8rem; font-weight:600; letter-spacing:.04em}
+h1,h2,p {margin:0}
+h1,h2 {font-size:clamp(1.4rem,3vw,2rem); letter-spacing:-.03em}
+button,select {min-height:48px; padding:8px 18px; border:1px solid #456371; border-radius:12px;
+  font:600 1rem system-ui; color:inherit; background:#153143; cursor:pointer; touch-action:manipulation}
+button:hover,button[aria-pressed=true] {border-color:#8edccb; color:#8edccb}
+button.primary {background:#9aefda; color:#0e2d34; border-color:transparent}
+:focus-visible,button.restored {outline:3px solid #ffce76; outline-offset:3px}
+img {display:block; width:100%; max-height:59vh; object-fit:contain; border-radius:14px}
+figure {background:#06121c; border-radius:14px; margin:16px 0; display:grid; place-items:center; min-height:240px}
+figure:empty {display:none}
+#home {max-width:780px; margin:0 auto}
+#home img {max-height:47vh}
+nav {margin:14px 0}
+dialog {margin:auto; background:#0e2431; color:inherit; border:1px solid #405b6b; border-radius:20px}
+dialog::backdrop {background:#07121bec}
+#status {color:#afd2db; margin:14px auto; text-align:center}
+#results {font-size:.87rem; max-height:24vh; overflow:auto; color:#aadccc; padding-left:34px}
+#phone {display:block; width:min(392px,100%); height:min(78vh,844px); margin:auto; border:1px solid #567083;
+ background:#203747; --primary-text-color:#172d39; --card-background-color:#f2f9fc; color-scheme:light}
+@media(max-width:540px) {
+  button,select {padding:7px 13px}
+  main {padding:12px 4px}
+  figure {min-height:140px}
+  header {gap:5px}
+  nav {gap:6px}
+}
+#stage:has(figure:empty) #results {max-height:none; line-height:1.32} pre {white-space:pre-wrap; font-size:.86rem}

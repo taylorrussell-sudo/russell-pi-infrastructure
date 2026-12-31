@@ -1,0 +1,93 @@
+{
+  "date": "2026-12-31",
+  "platform": "Cloud Debian 13 x86_64",
+  "browser": "Chromium 156.0.8078.79",
+  "scope": "all visible chromium processes, not per tab",
+  "fixture": {
+    "bytes": 3075148,
+    "width": 960,
+    "height": 540,
+    "frames": 36,
+    "ms_per_frame": 160
+  },
+  "runs": [
+    {
+      "idle": {
+        "seconds": 4.56,
+        "samples": 20,
+        "cpu_pct_one_core": 2.4,
+        "processes_end": 17,
+        "rss_end_mib": 777.5,
+        "rss_max_mib": 781.7
+      },
+      "playing": {
+        "seconds": 12.62,
+        "samples": 50,
+        "cpu_pct_one_core": 18.3,
+        "processes_end": 17,
+        "rss_end_mib": 861.4,
+        "rss_max_mib": 863.7
+      },
+      "closed": {
+        "seconds": 6.55,
+        "samples": 27,
+        "cpu_pct_one_core": 1.7,
+        "processes_end": 17,
+        "rss_end_mib": 851.5,
+        "rss_max_mib": 861.5
+      }
+    },
+    {
+      "idle": {
+        "seconds": 4.53,
+        "samples": 19,
+        "cpu_pct_one_core": 3.1,
+        "processes_end": 18,
+        "rss_end_mib": 857.4,
+        "rss_max_mib": 872.5
+      },
+      "playing": {
+        "seconds": 12.63,
+        "samples": 49,
+        "cpu_pct_one_core": 22.4,
+        "processes_end": 18,
+        "rss_end_mib": 941.5,
+        "rss_max_mib": 948.7
+      },
+      "closed": {
+        "seconds": 6.55,
+        "samples": 27,
+        "cpu_pct_one_core": 2.3,
+        "processes_end": 18,
+        "rss_end_mib": 931.4,
+        "rss_max_mib": 941.5
+      }
+    }
+  ],
+  "per_suite": {
+    "checks": 19,
+    "attempts": 33,
+    "successful_fixture_requests": {
+      "lodge": 5,
+      "summit": 4,
+      "raven": 5,
+      "glory": 4,
+      "weatherstick": 5
+    },
+    "fault_attempts": {
+      "slow": 3,
+      "bad": 1,
+      "missing": 1,
+      "html": 1,
+      "denied": 1,
+      "redirect": 1,
+      "other": 1,
+      "cross": 1
+    },
+    "unexpected_headers": 0,
+    "trap_hits": 0,
+    "remaining_image_elements": 0,
+    "retained_object_urls": 0,
+    "active_job": false
+  }
+}
