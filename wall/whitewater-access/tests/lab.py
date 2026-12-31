@@ -154,6 +154,8 @@ def serve_mountain(source):
                 data += b"\n// fixture release change"
             if self.path in self.server.overrides:
                 status, data, content_type = self.server.overrides[self.path]
+                if self.path in self.server.observed:
+                    self.server.observed[self.path].set()
             if self.path in self.server.held:
                 self.server.held[self.path].set()
                 assert self.server.release.wait(15)
@@ -184,6 +186,7 @@ def serve_mountain(source):
         api.clock, bulletins=True, sherpa=True, fetch=guidance
     )
     api.overrides = {}
+    api.observed = {}
     api.held = {}
     api.release = Event()
     api.whitewater_webcams = True
@@ -207,6 +210,7 @@ async def check_views(hass, sock, api, counts, repo):
             "/": (status, html, mime),
             "/dashboard.js": (200, js, "text/javascript"),
         }
+        api.observed = {path: Event() for path in api.overrides}
         before = counts.copy()
         await sock.send_json(
             {"id": ident, "type": DOMAIN + "/request", "operation": "view"}
@@ -218,13 +222,12 @@ async def check_views(hass, sock, api, counts, repo):
                 "code": "unavailable",
                 "message": "Whitewater unavailable",
             }
-        if (
-            status == 200
-            and mime == "text/html"
-            and len(html) <= 300_000
-            and len(js) <= 120_000
-        ):
-            assert counts - before == {("GET", "/"): 1, ("GET", "/dashboard.js"): 1}
+        # gather can report a failed read before its peer reaches the fixture.
+        # Keep both overrides stable through that peer's response selection.
+        for observed in api.observed.values():
+            if not observed.is_set():
+                assert await hass.async_add_executor_job(observed.wait, 5)
+        assert counts - before == {("GET", "/"): 1, ("GET", "/dashboard.js"): 1}
 
     try:
         for selected in (BASE, FROZEN, PATCH, EXPERT, PATCH, FROZEN):
@@ -241,6 +244,7 @@ async def check_views(hass, sock, api, counts, repo):
         await attempt(*pairs[BASE]["on"], True)
     finally:
         api.overrides = {}
+        api.observed = {}
         await sock.close()
     print(
         "PASS fresh paired reads through Core, both directions, MIME, status and size faults",
