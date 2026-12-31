@@ -1,0 +1,24 @@
+test_horizons_and_scenarios (__main__.Capacity.test_horizons_and_scenarios) ... ok
+test_negative_inputs_and_insufficient_space (__main__.Capacity.test_negative_inputs_and_insufficient_space) ... ok
+test_published_outputs (__main__.Capacity.test_published_outputs) ... ok
+test_resource_exhaustion (__main__.Capacity.test_resource_exhaustion) ... ok
+test_changes (__main__.Diagnostic.test_changes) ... ok
+test_guards_and_concurrent_maintenance (__main__.Diagnostic.test_guards_and_concurrent_maintenance) ... ok
+test_identity_scope_drift (__main__.Diagnostic.test_identity_scope_drift) ... ok
+test_incomplete_and_resource_pressure (__main__.Diagnostic.test_incomplete_and_resource_pressure) ... ok
+test_no_growth_and_thresholds (__main__.Diagnostic.test_no_growth_and_thresholds) ... ok
+test_pipe_cli_no_leak (__main__.Diagnostic.test_pipe_cli_no_leak) ... ok
+test_refuse_file_and_arguments (__main__.Diagnostic.test_refuse_file_and_arguments) ... ok
+test_reject_parser (__main__.Diagnostic.test_reject_parser) ... ok
+test_unavailable_quota_and_malformed_fields (__main__.Diagnostic.test_unavailable_quota_and_malformed_fields) ... ok
+test_classification (__main__.Safety.test_classification) ... ok
+test_cohorts (__main__.Safety.test_cohorts) ... ok
+test_legacy_incomplete_metadata_and_time_tie (__main__.Safety.test_legacy_incomplete_metadata_and_time_tie) ... ok
+test_missing_shared_or_duplicate_identifier (__main__.Safety.test_missing_shared_or_duplicate_identifier) ... ok
+test_saturation (__main__.Safety.test_saturation) ... ok
+test_virtual_symlink_traversal_and_race (__main__.Safety.test_virtual_symlink_traversal_and_race) ... ok
+
+----------------------------------------------------------------------
+Ran 19 tests in 0.908s
+
+OK

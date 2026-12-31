@@ -1,0 +1,52 @@
+{
+  "season": {
+    "(7, 4, 3)": {
+      "complete": 420,
+      "held_complete": 28,
+      "via_links": 3,
+      "retained": [
+        28,
+        28,
+        420,
+        420
+      ],
+      "outside_union_pairs": 392
+    },
+    "(14, 8, 6)": {
+      "complete": 420,
+      "held_complete": 50,
+      "via_links": 3,
+      "retained": [
+        50,
+        50,
+        420,
+        420
+      ],
+      "outside_union_pairs": 370
+    },
+    "(30, 12, 12)": {
+      "complete": 420,
+      "held_complete": 85,
+      "via_links": 3,
+      "retained": [
+        85,
+        85,
+        420,
+        420
+      ],
+      "outside_union_pairs": 335
+    }
+  },
+  "micro": {
+    "complete": 5,
+    "held_complete": 3,
+    "via_links": 1,
+    "retained": [
+      3,
+      3,
+      5,
+      5
+    ],
+    "outside_union_pairs": 2
+  }
+}

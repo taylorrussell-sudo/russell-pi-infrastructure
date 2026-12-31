@@ -1,0 +1,7 @@
+Checked public synthetic source bytes and all model anchor values.
+a994b9a058afddeb4401214f043b033bf69889de research/ww-09a-1/season.jsonl cb2164581061568ab921cb4e8d9c800d9059855e7e2a7857c5ae197de7c6437a
+v1 4 lengths matched
+v1-high 4 lengths matched
+575a4fd6debc2252f40b2f0174173199a207f110 research/ww-09a-2/winter.jsonl ff36680c3fcf2fc68c490a9c8130cf463813cdf9a539959b84f2b61d47b531a0
+monthly 5 lengths matched
+stress 5 lengths matched
