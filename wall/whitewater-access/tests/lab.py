@@ -28,8 +28,10 @@ from homeassistant.const import __version__
 
 PACKAGE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE.parent / "calendar-access/tests"))
+from expert import MARKER, exercise
+from transition import rehearse, verify
 from recovery import RecoveryLab
-from served import BASE, FROZEN, PATCH, entities
+from served import BASE, EXPERT, FROZEN, PATCH, entities
 
 DOMAIN = "russell_wall_whitewater"
 API = "/v1/"
@@ -46,6 +48,7 @@ class DebugProbe(logging.Handler):
         super().__init__()
         self.markers = (
             "Synthetic Kootenay bulletin",
+            MARKER,
             base64.b64encode(png)[:256].decode(),
             repr(png[:64])[2:-1],
         )
@@ -151,6 +154,8 @@ def serve_mountain(source):
                 data += b"\n// fixture release change"
             if self.path in self.server.overrides:
                 status, data, content_type = self.server.overrides[self.path]
+                if self.path in self.server.observed:
+                    self.server.observed[self.path].set()
             if self.path in self.server.held:
                 self.server.held[self.path].set()
                 assert self.server.release.wait(15)
@@ -181,6 +186,7 @@ def serve_mountain(source):
         api.clock, bulletins=True, sherpa=True, fetch=guidance
     )
     api.overrides = {}
+    api.observed = {}
     api.held = {}
     api.release = Event()
     api.whitewater_webcams = True
@@ -193,7 +199,7 @@ def serve_mountain(source):
 async def check_views(hass, sock, api, counts, repo):
     """Replay actual entities across upgrades on one authenticated connection."""
     pairs = {}
-    for rev in (BASE, FROZEN, PATCH):
+    for rev in (BASE, FROZEN, PATCH, EXPERT):
         pairs[rev] = await hass.async_add_executor_job(entities, repo, rev)
     ident = 0
 
@@ -204,6 +210,7 @@ async def check_views(hass, sock, api, counts, repo):
             "/": (status, html, mime),
             "/dashboard.js": (200, js, "text/javascript"),
         }
+        api.observed = {path: Event() for path in api.overrides}
         before = counts.copy()
         await sock.send_json(
             {"id": ident, "type": DOMAIN + "/request", "operation": "view"}
@@ -215,22 +222,21 @@ async def check_views(hass, sock, api, counts, repo):
                 "code": "unavailable",
                 "message": "Whitewater unavailable",
             }
-        if (
-            status == 200
-            and mime == "text/html"
-            and len(html) <= 300_000
-            and len(js) <= 120_000
-        ):
-            assert counts - before == {("GET", "/"): 1, ("GET", "/dashboard.js"): 1}
+        # gather can report a failed read before its peer reaches the fixture.
+        # Keep both overrides stable through that peer's response selection.
+        for observed in api.observed.values():
+            if not observed.is_set():
+                assert await hass.async_add_executor_job(observed.wait, 5)
+        assert counts - before == {("GET", "/"): 1, ("GET", "/dashboard.js"): 1}
 
     try:
-        for selected in (BASE, FROZEN, PATCH, FROZEN):
+        for selected in (BASE, FROZEN, PATCH, EXPERT, PATCH, FROZEN):
             for flag, (html, js) in pairs[selected].items():
                 await attempt(html, js, True)
                 for other in pairs:
                     if other != selected:
                         await attempt(html, pairs[other][flag][1], False)
-        html, js = pairs[FROZEN]["on"]
+        html, js = pairs[EXPERT]["on"]
         await attempt(html, js, False, status=302)
         await attempt(html, js, False, mime="text/plain")
         await attempt(b"x" * 300_001, js, False)
@@ -238,6 +244,7 @@ async def check_views(hass, sock, api, counts, repo):
         await attempt(*pairs[BASE]["on"], True)
     finally:
         api.overrides = {}
+        api.observed = {}
         await sock.close()
     print(
         "PASS fresh paired reads through Core, both directions, MIME, status and size faults",
@@ -304,12 +311,18 @@ async def core(root, stage, source, evidence, browser_python):
             else None
         )
         users = {u.name: u for u in await hass.auth.async_get_users()}
+        transition = stage in {"before", "compatible", "expert", "reverted", "after"}
         tokens = []
         for name in ("Household", "Other"):
             assert not users[name].is_admin
-            rt = await hass.auth.async_create_refresh_token(
-                users[name], client_id=origin + "/"
-            )
+            if transition and stage != "before":
+                # Reuse the original synthetic login across both file changes.
+                (rt,) = users[name].refresh_tokens.values()
+                assert rt.client_id == origin + "/"
+            else:
+                rt = await hass.auth.async_create_refresh_token(
+                    users[name], client_id=origin + "/"
+                )
             tokens.append(
                 {
                     "access_token": hass.auth.async_create_access_token(rt),
@@ -380,6 +393,16 @@ async def core(root, stage, source, evidence, browser_python):
                 serve_mountain, source
             )
             try:
+                if transition:
+                    await verify(stage, root, await connected(0), api, hass, os.environ["MOUNTAIN"])
+                    if stage == "expert":
+                        payload = dict(native_only=True, tls=False, tokens=tokens,
+                                       source=str(source), evidence=str(evidence))
+                        await hass.async_add_executor_job(partial(
+                            subprocess.run, [browser_python, str(PACKAGE / "tests/browser.py")],
+                            input=json.dumps(payload).encode(), check=True, timeout=90,
+                        ))
+                    return
                 if stage == "previous":
                     sock = await connected(0)
                     await sock.send_json({"id": 1, "type": DOMAIN + "/request", "operation": "view"})
@@ -396,6 +419,13 @@ async def core(root, stage, source, evidence, browser_python):
                 for product in ("bulletin", "sherpa", "123.png"):
                     await guidance(product, None, 401)
                     await guidance(product, 1, 403)
+                for method in ("POST", "PUT", "DELETE"):
+                    async with client.request(
+                        method, origin + "/api/russell_wall_whitewater/guidance/bulletin",
+                        headers={"Authorization": "Bearer " + tokens[0]["access_token"]},
+                        ssl=ctx or True,
+                    ) as response:
+                        assert response.status == 405
                 await guidance("unknown", 0, 404)
                 await guidance("bulletin?extra=1", 0, 403)
                 await guidance("123456789012.png", 0, 404)
@@ -494,8 +524,12 @@ async def core(root, stage, source, evidence, browser_python):
                 script = await hass.async_add_executor_job(
                     (source / "mountain_service/dashboard.js").read_bytes
                 )
+                expert = hashlib.sha256(script).hexdigest() == (
+                    "edbd827902f886bcf9725f3144ac3978ee05d558c9e391cbdf94992fc7af00fb"
+                )
                 payload = {
-                    "candidate": hashlib.sha256(script).hexdigest()
+                    "expert": expert,
+                    "candidate": expert or hashlib.sha256(script).hexdigest()
                     in {
                         "abfe5889a4bd15d01f1c296ad7a7812a56470539e47db58ffc1612a1cd2fecb6",
                         "24cb9637137bf1629202e0da062aaa7d04aa7ef90bd0c9333308bbfeec5ecb36",
@@ -507,7 +541,9 @@ async def core(root, stage, source, evidence, browser_python):
                 }
                 try:
                     stdout, _ = await asyncio.wait_for(
-                        child.communicate(json.dumps(payload).encode()), 160
+                        exercise(child, payload, api, counts) if expert
+                        else child.communicate(json.dumps(payload).encode()),
+                        300 if expert else 160,
                     )
                 finally:
                     if child.returncode is None:
@@ -515,6 +551,11 @@ async def core(root, stage, source, evidence, browser_python):
                         await child.wait()
                 assert child.returncode == 0, "browser qualification failed"
                 print(stdout.decode().strip(), flush=True)
+                if expert:
+                    assert not any(
+                        MARKER in str(state.state) or MARKER in str(state.attributes)
+                        for state in hass.states.async_all()
+                    )
                 bulletin = await guidance("bulletin", 0, 200)
                 assert "Synthetic Kootenay bulletin" in json.dumps(bulletin)
                 sherpa = await guidance("sherpa", 0, 200)
@@ -599,7 +640,7 @@ async def core(root, stage, source, evidence, browser_python):
 def main():
     stage, root_or_source, browser_python, evidence = sys.argv[1:5]
     evidence = Path(evidence).resolve()
-    if stage not in ("run", "upgrade"):
+    if stage not in ("run", "upgrade", "transition"):
         with asyncio.Runner(loop_factory=runner.create_event_loop) as loop:
             loop.run(
                 core(
@@ -639,7 +680,7 @@ def main():
           }
         });""")
 
-        def boot(which, directory):
+        def boot(which, directory, mountain=source):
             subprocess.run(
                 [
                     sys.executable,
@@ -648,13 +689,17 @@ def main():
                     str(directory),
                     browser_python,
                     str(evidence),
-                    str(source),
+                    str(mountain),
                 ],
                 check=True,
             )
 
         configuration(root, False)
         boot("seed", root)
+        if stage == "transition":
+            configuration(root, True)
+            rehearse(root, RecoveryLab(tmp), boot, Path(sys.argv[5]).resolve())
+            return
         if stage == "upgrade":
             # Recreate the installed 0.2.0 package from the verified merge.
             component = Path("custom_components") / DOMAIN

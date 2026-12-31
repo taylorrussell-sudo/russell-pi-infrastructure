@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
-from served import BASE, FROZEN, entities
+from served import BASE, EXPERT, FROZEN, entities
 from test_renderer import BRIDGE, REPO, view
 
 ACCESS = Path(__file__).resolve().parents[1]
@@ -18,7 +18,7 @@ class Sessions(unittest.TestCase):
     def setUpClass(cls):
         cls.templates = [
             view.compile_view(*entities(REPO, rev)["off"], BRIDGE)
-            for rev in (BASE, FROZEN)
+            for rev in (BASE, EXPERT)
         ]
         cls.png = base64.b64encode(
             subprocess.check_output(

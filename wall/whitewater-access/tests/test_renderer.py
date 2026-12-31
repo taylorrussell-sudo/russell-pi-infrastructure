@@ -1,4 +1,4 @@
-"""Run with MOUNTAIN pointing at a read-only clone containing the PR #44 history."""
+"""Run with MOUNTAIN pointing at a read-only clone containing the PR #51 history."""
 
 import base64
 import hashlib
@@ -11,7 +11,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from served import BASE, FROZEN, PATCH, PATCH_REVIEW, MERGED, REVIEW, SUPERSEDED, entities
+from served import (
+    BASE, FROZEN, PATCH, PATCH_REVIEW, MERGED, REVIEW, SUPERSEDED,
+    EXPERT, EXPERT_REVIEW, EXPERT_MERGE, entities,
+)
 
 COMPONENT = (
     Path(__file__).resolve().parents[1] / "custom_components/russell_wall_whitewater"
@@ -36,12 +39,12 @@ def digest(body):
 class Renderer(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.served = {rev: entities(REPO, rev) for rev in (BASE, FROZEN, PATCH, SUPERSEDED)}
+        cls.served = {rev: entities(REPO, rev) for rev in (BASE, FROZEN, PATCH, EXPERT, SUPERSEDED)}
         cls.oracle = json.loads(reference("host-reference.json"))
         cls.release = json.loads(reference("release.json"))
 
     def test_transition_and_rollback(self):
-        self.assertEqual(len(view.RENDERERS), 6)
+        self.assertEqual(len(view.RENDERERS), 8)
         for rev, key in (
             (BASE, "accepted_and_rollback"),
             (FROZEN, "candidate"),
@@ -111,6 +114,59 @@ class Renderer(unittest.TestCase):
             self.assertEqual("connect-src https://webcams." in result, flag == "on")
             self.assertNotRegex(result, r"(local|session)Storage\.")
 
+    def test_expert_contract(self):
+        prefix = EXPERT_REVIEW + ":review/ww-11a-1/"
+
+        def record(name):
+            return json.loads(subprocess.check_output(["git", "-C", REPO, "show", prefix + name]))
+
+        candidate = record("release.json")["candidate"]
+        self.assertEqual(candidate["commit"], EXPERT)
+        pins = record("manifest.json")
+        self.assertEqual(candidate["sha256"], pins)
+        self.assertEqual(pins["native_block"], digest(view.NATIVE_07.encode()))
+        self.assertEqual(pins["fixture_block"], digest(view.AUTHENTICATED_07.encode()))
+        for rev in (EXPERT_REVIEW, EXPERT_MERGE):
+            subprocess.run(["git", "-C", REPO, "diff", "--exit-code", EXPERT, rev,
+                            "--", "index.html", "mountain_service", "poc"], check=True)
+            self.assertEqual(entities(REPO, rev), self.served[EXPERT])
+        for flag, (page, js) in self.served[EXPERT].items():
+            for key, data in (("html_" + flag, page), ("dashboard_js", js)):
+                self.assertEqual(digest(data), pins[key])
+                self.assertEqual(len(data), candidate["served_bytes"][key])
+            result = view.compile_view(page, js, BRIDGE)
+            self.assertNotRegex(result, r"(local|session)Storage\.")
+            self.assertNotIn("fetch(", view.adapt_07(js.decode()))
+            self.assertEqual(result.count(view.LAPSE_HOOK), int(flag == "on"))
+            self.assertEqual(result.count("@@MOUNTAIN_SESSION@@"), 1)
+            # Only the ordered script hashes may change in the existing policy.
+            old = view.compile_view(*self.served[PATCH][flag], BRIDGE)
+            def policy(template):
+                tag = re.search(r'<meta http-equiv="Content-Security-Policy" [^>]+>', template)[0]
+                return re.sub("'sha256-[^']+'", "'sha256-...'", tag)
+            self.assertEqual(policy(result), policy(old))
+
+    def test_expert_wrong_variant_script_and_bridge(self):
+        page, js = self.served[EXPERT]["on"]
+        for original, changed in (
+            (b"data-whitewater-webcams", b"data-whitewater-webcams=false"),
+            (b"<script>", b"<script>void 0;"),
+            (b'<script src="/dashboard.js">', b'<script src="//example.invalid/dashboard.js">'),
+            (b"https://avalanche.ca/weather/forecast", b"https://example.invalid/"),
+        ):
+            bad = page.replace(original, changed, 1)
+            self.assertNotEqual(bad, page)
+            with self.assertRaisesRegex(ValueError, "Unsupported"):
+                view.compile_view(bad, js, BRIDGE)
+        for marker in ("  const channel = new MessageChannel();", "parent.postMessage"):
+            with self.assertRaisesRegex(ValueError, "contract|template"):
+                view.compile_view(page, js, BRIDGE.replace(marker, marker * 2))
+        key = digest(page), digest(js)
+        adapter, _, expected = view.RENDERERS[key]
+        with patch.dict(view.RENDERERS, {key: (adapter, False, expected)}):
+            with self.assertRaisesRegex(ValueError, "template"):
+                view.compile_view(page, js, BRIDGE)
+
     def test_blocks(self):
         pins = json.loads(reference("manifest.json"))
         self.assertEqual(digest(view.NATIVE_07.encode()), pins["native_block"])
@@ -144,7 +200,7 @@ class Renderer(unittest.TestCase):
                 view.adapt_07(script)
 
     def test_byte_drift(self):
-        for rev in (BASE, FROZEN, PATCH):
+        for rev in (BASE, FROZEN, PATCH, EXPERT):
             for page, js in self.served[rev].values():
                 for change in (
                     lambda b: b[:-1],

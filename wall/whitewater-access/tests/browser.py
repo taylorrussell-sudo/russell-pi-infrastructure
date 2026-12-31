@@ -95,6 +95,43 @@ def check(settings):
             expect(page.locator("#ha-launch-screen")).to_be_hidden(timeout=15000)
             return ctx, page, state
 
+        if settings.get("native_only"):
+            ctx, page, state = open_page(wall)
+            page.set_viewport_size({"width": 1920, "height": 1080})
+            native = page.frame_locator("hui-iframe-card iframe")
+            expect(native.locator("#reported-snow")).to_contain_text("65 cm", timeout=20000)
+            expect(page.locator('iframe[title="Whitewater Mountain"]')).to_have_count(0)
+            # The native card may reserve two pixels within the panel.
+            expect(page.locator("hui-iframe-card iframe")).to_have_css(
+                "width", re.compile(r"^166[24]px$")
+            )
+
+            def shot(name):
+                area = native.locator("#dashboard-scroll")
+                assert area.evaluate("e=>e.scrollWidth<=e.clientWidth")
+                box = area.bounding_box()
+                dock = page.locator("navbar-card .navbar").bounding_box()
+                assert box["y"] + box["height"] <= dock["y"]
+                page.screenshot(path=evidence / f"native-{name}.png", animations="disabled")
+
+            shot("overview")
+            native.locator(".expert-entry").click()
+            expect(native.locator("#expert-discussion")).to_contain_text("Fictional flurries")
+            shot("discussion")
+            native.locator("#expert-detail [data-close-detail]").click()
+            native.locator('[data-tab="forecast"]').click()
+            native.locator("#forecast-expert summary").click()
+            expect(native.locator("#forecast-discussion")).to_contain_text("Fictional flurries")
+            shot("forecast")
+            native.locator('[data-tab="avalanche"]').click()
+            expect(native.locator("#regional-discussion")).to_contain_text("Fictional flurries")
+            shot("weather")
+            assert not state["direct"]
+            ctx.close()
+            browser.close()
+            print("PASS native kiosk branch, 1920 wall, expert discussion and dock")
+            return
+
         ctx, page, state = open_page(mobile)
         assert page.evaluate("window.isSecureContext") == tls
         selector = 'iframe[title="Whitewater Mountain"]'
@@ -158,6 +195,9 @@ def check(settings):
             control.click()
             expect(control).to_have_attribute("aria-current", "page")
 
+        if settings["expert"]:
+            from expert import check_expert
+            check_expert(page, frame, selector, tab, evidence if not tls else None)
         tab("forecast")
         expect(frame.locator("#forecast")).to_be_visible()
         tab("webcams")
@@ -165,6 +205,8 @@ def check(settings):
         expect(enlarge).to_be_visible(timeout=10000)
         enlarge.click()
         expect(frame.locator("#camera-dialog")).to_be_visible()
+        if settings["expert"] and not tls:
+            page.screenshot(path=evidence / "mobile-enlarged.png")
         frame.locator("#camera-dialog [data-close-camera]").click()
         if candidate:
             for index, key in enumerate(
@@ -283,4 +325,4 @@ def check(settings):
 
 
 if __name__ == "__main__":
-    check(json.load(sys.stdin))
+    check(json.loads(sys.stdin.readline()))

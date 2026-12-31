@@ -7,7 +7,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-from served import BASE, FROZEN, PATCH, entities
+from served import BASE, FROZEN, PATCH, EXPERT, entities
 from test_renderer import BRIDGE, COMPONENT, REPO, view
 
 KEYS = ("lodge", "summit", "raven", "glory", "weatherstick")
@@ -39,7 +39,7 @@ class Navigation(unittest.TestCase):
     def setUpClass(cls):
         cls.views = {
             (rev, flag): view.compile_view(*pair, BRIDGE)
-            for rev in (BASE, FROZEN, PATCH)
+            for rev in (BASE, FROZEN, PATCH, EXPERT)
             for flag, pair in entities(REPO, rev).items()
         }
         cls.photo = subprocess.check_output([
@@ -52,7 +52,7 @@ class Navigation(unittest.TestCase):
         )
         cls.addClassCleanup(cls.chrome.close)
 
-    def mount(self, rev=PATCH, flag="on", width=390, browser=None):
+    def mount(self, rev=EXPERT, flag="on", width=390, browser=None):
         ctx = (browser or self.chrome).new_context(
             viewport={"width": width, "height": 844 if width < 500 else 900},
             has_touch=True, service_workers="block",
@@ -245,7 +245,7 @@ class Navigation(unittest.TestCase):
         self.assertEqual(self.visits, [])
 
     def test_disabled_or_legacy(self):
-        for rev, flag in ((BASE, "on"), (PATCH, "off"), (FROZEN, "off"), (BASE, "off")):
+        for rev, flag in ((BASE, "on"), (PATCH, "off"), (EXPERT, "off"), (FROZEN, "off"), (BASE, "off")):
             p = self.mount(rev, flag)
             p.evaluate(f"card.deliver(card.port,{REQUEST})")
             self.assertEqual(p.evaluate("calls"), 1)
