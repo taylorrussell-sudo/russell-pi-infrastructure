@@ -1,0 +1,126 @@
+{
+  "restic": "restic 0.18.0 compiled with go1.24.1 on linux/amd64",
+  "python_version": "3.12.14",
+  "sqlite": "3.53.1",
+  "household": {
+    "groups": {
+      "host,paths": 13,
+      "host,tags,paths": 13,
+      "host,tags": 9,
+      "tags": 5
+    },
+    "restored_categories": 4,
+    "first_job": {
+      "logical": 4194308,
+      "packed": 4197740,
+      "new_plain": 4198753,
+      "data_blobs": 7,
+      "repository_delta": 4201335
+    },
+    "same_host_repeat": {
+      "logical": 4194308,
+      "packed": 2836,
+      "new_plain": 4452,
+      "data_blobs": 1,
+      "repository_delta": 5885
+    }
+  },
+  "idle_wal": {
+    "seed": {
+      "logical": 8417280,
+      "packed": 6199122,
+      "new_plain": 8419070,
+      "data_blobs": 17,
+      "repository_delta": 6200726
+    },
+    "identical": {
+      "logical": 8417280,
+      "packed": 1183,
+      "new_plain": 1790,
+      "data_blobs": 0,
+      "repository_delta": 1907
+    },
+    "clustered": {
+      "logical": 8549152,
+      "packed": 98344,
+      "new_plain": 134016,
+      "data_blobs": 1,
+      "repository_delta": 99202
+    },
+    "distributed": {
+      "logical": 8680992,
+      "packed": 195321,
+      "new_plain": 265856,
+      "data_blobs": 1,
+      "repository_delta": 196181
+    },
+    "checkpoint": {
+      "logical": 8417280,
+      "packed": 6177709,
+      "new_plain": 8390472,
+      "data_blobs": 16,
+      "repository_delta": 6179256
+    },
+    "rewrite": {
+      "logical": 7647232,
+      "packed": 5630483,
+      "new_plain": 7648888,
+      "data_blobs": 15,
+      "repository_delta": 5631994
+    }
+  },
+  "online": {
+    "seed": {
+      "logical": 8417280,
+      "packed": 6199117,
+      "new_plain": 8419067,
+      "data_blobs": 17,
+      "repository_delta": 6200717
+    },
+    "identical": {
+      "logical": 8417280,
+      "packed": 1181,
+      "new_plain": 1784,
+      "data_blobs": 0,
+      "repository_delta": 1904
+    },
+    "clustered": {
+      "logical": 8417280,
+      "packed": 385245,
+      "new_plain": 526152,
+      "data_blobs": 1,
+      "repository_delta": 386104
+    },
+    "distributed": {
+      "logical": 8417280,
+      "packed": 6177707,
+      "new_plain": 8390469,
+      "data_blobs": 16,
+      "repository_delta": 6179238
+    },
+    "checkpoint": {
+      "logical": 8417280,
+      "packed": 1179,
+      "new_plain": 1790,
+      "data_blobs": 0,
+      "repository_delta": 1903
+    },
+    "rewrite": {
+      "logical": 7647232,
+      "packed": 5630480,
+      "new_plain": 7648885,
+      "data_blobs": 15,
+      "repository_delta": 5631989
+    }
+  },
+  "peak_sampled_file_allocation_bytes": 205471744,
+  "elapsed_s": 30.75,
+  "python": {
+    "max_rss_KiB": 18204,
+    "cpu_s": 6.15
+  },
+  "children": {
+    "max_rss_KiB": 90040,
+    "cpu_s": 19.06
+  }
+}

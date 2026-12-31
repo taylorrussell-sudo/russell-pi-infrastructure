@@ -1,0 +1,52 @@
+# WD-08 · Keep encrypted recovery sustainable
+
+**Decision · 2026-12-31 UTC. Keep the existing encrypted Restic repository (format 2), Rclone access and daily four-category job. Hold monthly archive expansion.** Do not budget another cleanup. Preserve every required release and archive proof. Start a short owner review now. If the conservative measured path cannot preserve operating room, a small increase on the existing account is the simplest fallback. No purchase is justified solely by snapshot additions.
+
+The immediate issue is the gap between recorded new packed data and actual available quota over time. The former points to Home Assistant first. It cannot establish physical runway, database blame or reclaim. The independently checked archive stress allowance is **1,688 MiB**. With a provisional **1,024 MiB** operating floor this alone needs **2,712 MiB** free before ordinary growth, other account use, extra jobs and exceptional overlap. The owner evidence fails that admission test. A smaller normal run is not a safe basis for commissioning.
+
+## Reading guide
+
+|Question|Evidence and decision|
+|---|---|
+|What is actually covered and what changes most?|[Infrastructure, application findings and source links](architecture.md)|
+|What rate can fit, and what could extra space cost?|[Accounting, model and Canadian price check](capacity.md) · [all scenarios and rates](evidence/projections.md)|
+|Which jobs must survive and when can we avoid one?|[Coherent preview, protections and reuse](retention.md)|
+|Can the same history be kept more cheaply and recovered in time?|[Whitewater capacity, deadlines and gates](archive.md)|
+|What can be learned without another backup?|[Operator worksheet and monitoring design](diagnostics.md)|
+|What was demonstrated offline?|[Lab, reproduction and limitations](lab/README.md) · [dated handoff](handoff-2026-12-31.md)|
+
+The public worked example uses fictional inputs. Owner-supplied figures informed the decision privately. No exact private inventory, account details, measured household series or production manifest is included. The linked reports distinguish repository evidence, owner observations, simulation and proposed thresholds.
+
+## A. Immediate action within seven days
+
+|Priority and decision|Benefit, evidence and estimated storage effect|Uncertainty and complexity|Owner decision, recovery, validation and reversal|
+|---|---|---|---|
+|1 · Keep v1 and guard capacity today|Defers the 1,688 MiB stress commitment. [WW audit](archive.md) also finds a cold-restore constraint. Existing v1 still grows.|Low. Missed future expanded fields cannot be assumed backfillable. Actual account draw unknown.|No change needed to maintain hold. Check owner-held evidence for failures and runway immediately. Authorize additional evidence separately. Only lift hold after all gates. Never rewind committed rows.|
+|2 · Review existing records and obtain a short quota series if approved|Directly tests actual headroom and other usage. One cheap daily sample, zero planned repository growth. Reconcile historic protected ledger before considering space recovery.|Low for quota, moderate for receipt reconciliation. Other Drive usage and missing receipts may prevent attribution.|Approve [A and if needed B1](diagnostics.md) independently. No new backup, lock changes or content access. Compare matched daily deltas, errors and next-job margin. Stop sampling on drift, load or authentication issues. Preserve earlier evidence.|
+|3 · Avoid only redundant development triggers|Prioritize one tested release over repeated unshipped iterations. One avoidable trigger may save an interruption and from zero to its marginal changed bytes. The public high→daily sensitivity is 36 MiB/day before catch-up.|Low. A daily job may absorb most changes. No assumed savings.|Owner approves release practice. Use [receipt predicate](retention.md), exact rollback and functional tests. Preserve mandatory milestones. On any mismatch use existing required procedure under its normal authorization.|
+|4 · Decide the funding contingency before reaching the floor|Avoids missed offsite coverage. An adverse example reaches warning in eight days. Same-provider 100 GB is a large margin relative to modeled annual demand.|Low operational complexity. Web price, available bytes, settlement and future activity uncertain.|Owner decision now on a fallback, separate consent for any purchase. Do not wait seven days if the next job or floor is threatened. Confirm effective free and successful scheduled backup/recovery after any eventual change. Downgrade only with proven lower-tier fit.|
+
+## B. Sustainable operation through April 2027
+
+|Priority and decision|Benefit, evidence and estimated storage effect|Uncertainty and complexity|Owner decision, recovery, validation and reversal|
+|---|---|---|---|
+|1 · Keep free storage only with measured margin|Compare adverse 7/30-day growth and pre-credit troughs against [break-even](capacity.md). No unapproved reclaim. Recheck weekly and at exceptional jobs.|Low. No stable trend until maintenance and release spikes are separated.|Approve ongoing review and alert routing separately. Keep current service and alerts. If margin vanishes, hold optional work and request capacity. Return to manual checks if monitoring fails.|
+|2 · Validate HA first, then Music|Prioritize duplicated database forms, inclusions and large churn. [SQLite replay](lab/README.md) showed no universal online-copy savings. Thumbnail policy is narrow. Budget 0 until measured.|Moderate to high. Installed copy logic, stop guards and cache regeneration unknown. Treat all history as required.|Separate review before any change, private exact-ID pre/post HA or Music and System restores, native isolated boot and next scheduled proof. Check Mountain script equality and WD-00 enrollment together. Revert reviewed input bytes, policy and records under approved rollback and reverify. Never overwrite newer live state.|
+|3 · Preview 14/8/6 with System and Calendar holds|Preserves coherent points, focuses on the highest potential churn. [Lab](retention.md) proves pin saturation can yield zero candidates. Credit 0 until actual settlement.|Moderate recurring review cost, irreversible error risk. Unverified full protections block action.|Approve evidence-only preview independently. Separate decisions for any ID release, removal or maintenance, independent recovery copy, exact drift gate and all-category recovery. Discard stale plan. No guaranteed undo after loss.|
+|4 · Keep monthly expansion gated|Immutable seals beat monoliths in prior lab. Require ≥1,688 MiB plus all other modeled costs and loaded timing through the later of April guard and 90 days.|High. Real pressure, missed opportunities, rights, transfer and failure tests unresolved.|Separate native, preflight, change and individual stage approvals. Require four exact independent proofs, every seal and all committed rows. Preserve v1 before authority changes and monthly history afterwards. Pause or downshift only under approved recovery procedure.|
+
+## C. Long-term twelve-month strategy
+
+|Priority and decision|Benefit, evidence and estimated storage effect|Uncertainty and complexity|Owner decision, recovery, validation and reversal|
+|---|---|---|---|
+|1 · Reprice quarterly and after major changes|At 2 MiB/day all-in the illustration uses 730 MiB/year. At 72 it needs 25.7 GiB. Permanent pins undermine any assumption of a steady ceiling.|Low for review. Maintenance burden can exceed the [Canadian plan price](capacity.md).|Owner approves each obsolete-role review and any storage action separately. Keep verified offsite coverage, restore testing and no automatic releases. Revert proposed policy by abandoning it. Never reduce capacity until history and reserve fit.|
+|2 · Rehearse independent recovery and preserve the key path|WD-00 supports qualified separate encrypted software media. Budget image bytes and verification room privately. No routine cloud reclaim assumed.|Moderate to high. Hardware, key availability, provider independence and full rebuild time unresolved.|Owner approves detached media and isolated drill separately. Verify exact image/state pairs, all categories and a clean boot. Keep source untouched, abandon failed destination, retain previous pair and offsite backups.|
+|3 · Revisit another backend only on material evidence|Lower raw storage cost or independent failure domain possible. Plan for full duplicate storage while qualifying.|High. Credentials, data residency, egress, new locks and daily recovery timings require demonstration.|Separate design and explicit authorization before a pilot. Keep current repository authoritative through complete proven parallel recovery. Abandon pilot without touching the original.|
+
+## Disaster recovery acceptance
+
+Keep independently reachable encrypted copies of recovery instructions, release bundles, role/ID ledger and verification records. Maintain separate protected access to the repository secret, account recovery and second-factor recovery under existing custody rules. Do not depend solely on the lost Pi, the same account, or a password stored only inside the repository. Test authorized access without sharing material. Encryption does not prevent loss of access or deletion by a compromised writer.
+
+A future isolated drill should time clean boot media and OS rebuild, restore control files into fresh destinations, reconstruct exact runtime identities (OCI index, ARM64 manifest, configuration, layer and writable-state evidence), restore compatible app state including DB/WAL cutoffs, then verify HA auth/history/statistics, Music library/queues/settings, Calendar access, Mountain release pair and every archive seal. Separate networked acquisition from restored data. Use native hardware, default-deny isolation and synthetic peers before enabling any restored service. Test rollback into another clean destination and preserve newer state. Verify lock order, scheduling, failure delivery and the first independent backup proof before claiming recovery. Record achieved data-loss interval and elapsed recovery by application. A daily trigger suggests a nominal one-interval exposure, longer after failures. No guaranteed recovery time or full-device restore has been demonstrated.
+
+**Scope.** Research branch only. No production approval, deployment, automatic retention, maintenance, schedule or alert changes. No Pi, household account, real backup repository, provider correspondence or Mountain modifications.

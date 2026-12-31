@@ -1,0 +1,17 @@
+(14, 8, 6) pair [25, 25, 420, 420]
+(14, 8, 6) four [25, 25, 25, 25]
+(7, 4, 3) pair [12, 12, 420, 420]
+(7, 4, 3) four [12, 12, 12, 12]
+(30, 12, 12) pair [42, 42, 420, 420]
+(30, 12, 12) four [42, 42, 42, 42]
+test_all_protected (__main__.Synthetic.test_all_protected) ... ok
+test_ambiguous_or_incomplete (__main__.Synthetic.test_ambiguous_or_incomplete) ... ok
+test_drift_and_duplicates (__main__.Synthetic.test_drift_and_duplicates) ... ok
+test_local_boundaries (__main__.Synthetic.test_local_boundaries) ... ok
+test_permutation_cohorts_and_overlap (__main__.Synthetic.test_permutation_cohorts_and_overlap) ... ok
+test_pins (__main__.Synthetic.test_pins) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.264s
+
+OK

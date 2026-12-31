@@ -1,0 +1,2 @@
+N max day MiB 2.622 121 days checked
+S max day MiB 19.059 121 days checked
