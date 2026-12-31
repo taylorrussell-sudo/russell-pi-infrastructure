@@ -4,7 +4,9 @@ import base64
 import hashlib
 import re
 
-# Mountain d114cfc (0.6.0), 9d99190 (0.7.0) and 55bc4b5 (0.7.1). Hash before decoding.
+# Mountain d114cfc (0.6.0), 9d99190 (0.7.0), 55bc4b5 (0.7.1), 756b747 (0.7.2).
+# Hash both HTTP entities before decoding.
+SCRIPT_072 = "edbd827902f886bcf9725f3144ac3978ee05d558c9e391cbdf94992fc7af00fb"
 SCRIPT_071 = "24cb9637137bf1629202e0da062aaa7d04aa7ef90bd0c9333308bbfeec5ecb36"
 SCRIPT_06 = "b9c1c41ce7d7ae169ea2ec92dadd4a22e8fdf7eb7d369c72976d19b4481f8b3f"
 SCRIPT_07 = "abfe5889a4bd15d01f1c296ad7a7812a56470539e47db58ffc1612a1cd2fecb6"
@@ -119,10 +121,20 @@ RENDERERS = {
         True,
         "ea53fcbad8ce18bf6249d6925c3feb5010da569faa71aad0c79a95af3267497a",
     ),
+    ("0db4724e65eb2c085fd12085232cb8adc2d9e72f76b7516a07c1dde7d7abb7fd", SCRIPT_072): (
+        adapt_07,
+        False,
+        "edf4cac63f2b99cce4acf499791f99f7031bb2089afd908206c8288ea1957309",
+    ),
+    ("9b52bd49168b04335280f887c85593dd8e7ecd3b3ee40a57dd58a0506ba45072", SCRIPT_072): (
+        adapt_07,
+        True,
+        "6c1c03599ce94a8928c9b97c9491654a081fbc672ed5dafa9684d769e3af1e55",
+    ),
 }
 
 
-# Only the two reviewed, opted-in 0.7 renderers have this camera UI. Observe
+# Only the reviewed, opted-in 0.7 renderers have this camera UI. Observe
 # the existing copy dialog after Mountain handles the click. Never send a URL.
 LAPSE_HOOK = """
   document.addEventListener('DOMContentLoaded', () => {
