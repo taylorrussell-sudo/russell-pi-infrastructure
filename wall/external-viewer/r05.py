@@ -187,7 +187,7 @@ def validated_field(tree, check, parents, facts):
     facts.update(gate=58, denial=59, validated_return=60, caller_denial=118)
 
 
-def host_gate(source, facts):
+def host_gate(source, facts, effective=None):
     tree = ast.parse(source)
     parents = {child: n for n in ast.walk(tree) for child in ast.iter_child_nodes(n)}
     nodes = list(ast.walk(tree))
@@ -210,7 +210,9 @@ def host_gate(source, facts):
     facts["membership"] = [n.lineno for n in nodes if isinstance(n, ast.Compare)
                            and any(isinstance(op, (ast.In, ast.NotIn)) for op in n.ops)][:16]
     (body, values), = collections
-    require(len(set(values)) == len(values) == len(body.elts) == 19 and body.lineno <= 13 <= body.end_lineno
+    require(len(set(values)) == len(values) == len(body.elts) == (20 if effective else 19)
+            and (not effective or set(values) == effective)
+            and body.lineno <= 13 <= body.end_lineno
             and not facts["camera_mapping"])
     parent = parents[body]
     assignment = parents[parent] if isinstance(parent, ast.Call) else parent
@@ -379,7 +381,7 @@ def dialog_gate(line, table, raw):
                                ".", "has", "(", *raw, ")", ")", "return", ";"))
 
 
-def js_gate(role, source, facts):
+def js_gate(role, source, facts, effective=None):
     rows, t, kinds, offsets = zip(*lex(source))
     require("unknown" not in kinds and not any(s.startswith("`") and "${" in s for s in t))
     require(all(i and t[i-1] in ("(", "=", ",", "return", "!", "||", "&&", ":")
@@ -545,7 +547,22 @@ def js_gate(role, source, facts):
     facts["send"] = rows[send]
     if paired and role == "worker":
         facts["secondary"] = "unverified"
-        worker_read(line(3), name, facts)
+        if line(3)[:3] == (name, ".", "add"):
+            # Only the verified, top-level constant declaration immediately
+            # followed by its single insertion. Never evaluate JavaScript.
+            declaration = line(2)
+            require(effective is not None and not effective and len(declaration) == 5)
+            _, arg, _, q, _ = declaration
+            require(declaration == ("const", arg, "=", q, ";") and IDENT.fullmatch(arg)
+                    and arg != name and line(3) == (name, ".", "add", "(", arg, ")", ";"))
+            require(not scopes[uses[0]] and len(q) > 2 and q[0] in ("'", '"') and q[-1] == q[0])
+            extra = q[1:-1]
+            require(re.fullmatch(r"https://[A-Za-z0-9.-]+(?:[/?#][A-Za-z0-9._~:/?&=+%#,@!$()*;-]*)?", extra)
+                    and extra not in values and extra not in GIFS)
+            effective.update(values + [extra])
+            facts["secondary"] = "fixed HTTPS addition, pending native comparison"
+        else:
+            worker_read(line(3), name, facts)
     return insert(source, offsets[literals[-1]])
 
 
@@ -590,6 +607,7 @@ def outline(role, source, focus=None):
 
 def analyze(files):
     reports, changes = {}, {}
+    effective = set()
     for role in SCRIPTS:
         facts = reports[role] = {"status":"unsupported"}
         source = files[role][0].decode()
@@ -602,9 +620,12 @@ def analyze(files):
                 continue
             require(all(source.count(url) == 1 for url in STILLS))
             if role == "host":
-                changed = host_gate(source, facts)
+                changed = host_gate(source, facts, effective)
+                if effective:
+                    require(facts.get("gate") == 58 and facts.get("caller_denial") == 118)
+                    facts["worker_set_match"] = True
             else:
-                changed = js_gate(role, source, facts)
+                changed = js_gate(role, source, facts, effective)
             verify_insertion(files[role][0], changed)
             facts["status"] = "matched"
             changes[role] = changed

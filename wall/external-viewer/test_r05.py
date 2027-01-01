@@ -654,6 +654,62 @@ class Change(unittest.TestCase):
                     namespace["launch"](message,"synthetic",guests.append)
             self.assertEqual(guests,accepted)
 
+    def fixed_files(self):
+        files = self.observed_files()
+        extra = "https://other.example/approved"
+        lines = files["worker"][0].splitlines()
+        lines[1] = b'const extra = "https://other.example/approved";'
+        lines[2] = b'permits.add(extra);'
+        lines[11] = b'  return true;'
+        files["worker"] = (b"\n".join(lines)+b"\n", 0o600)
+        files["host"] = (installed_host().replace(json.dumps(OLD).encode(),
+                         json.dumps(OLD+[extra]).encode()), 0o700)
+        return files, extra
+
+    def test_fixed_add_native_equality(self):
+        files, extra = self.fixed_files()
+        reports, changes = r05.analyze(files)
+        self.assertTrue(reports["host"]["worker_set_match"])
+        r05.stage(files, changes, self.out)
+        for role in r05.EDIT:
+            self.assertEqual(undo(changes[role]), files[role][0])
+        for suffix in (".original", ".candidate"):
+            code = (self.out/("worker"+suffix)).read_text() + """
+            const sender = {id:"synthetic",frame:1,origin:"https://wall.example"};
+            const inputs = JSON.parse(require("fs").readFileSync(0,"utf8"));
+            console.log(JSON.stringify(inputs.map(url=>validate({url,type:"open"},sender))));
+            """
+            scope = {}
+            exec((self.out/("host"+suffix)).read_bytes(), scope)
+            inputs = OLD + [extra] + EXPECTED + list(negatives())
+            results = json.loads(subprocess.check_output(["node","-e",code],
+                                 input=json.dumps(inputs).encode()))
+            accepted = OLD + [extra] + (EXPECTED if suffix == ".candidate" else [])
+            for url, ok in zip(inputs, results, strict=True):
+                self.assertEqual(ok, url in accepted)
+                if ok:
+                    self.assertEqual(scope["checked"]({"url":url}), url)
+                else:
+                    with self.assertRaises(ValueError):
+                        scope["checked"]({"url":url})
+
+    def test_fixed_add_mismatch(self):
+        files, extra = self.fixed_files()
+        for role, old, new in [
+            ("host",extra,"https://other.example/different"),
+            ("worker","permits.add(extra)","permits.add(other)"),
+            ("worker",json.dumps(extra),"message.url"),
+            ("worker","const extra","let extra"),
+            ("worker",extra,"http://other.example/approved"),
+            ("worker",extra,OLD[0]),
+        ]:
+            data, mode = files[role]
+            changed = data.replace(old.encode(),new.encode())
+            self.assertNotEqual(changed,data)
+            with self.subTest(role=role,new=new):
+                self.assertEqual(r05.analyze({**files, role:(changed,mode)})[1], {})
+        self.assertFalse(self.out.exists())
+
     def test_mobile_contract(self):
         path = Path(__file__).resolve().parents[1]/"whitewater-access/frontend/russell-wall-whitewater.js"
         frontend = path.read_bytes()

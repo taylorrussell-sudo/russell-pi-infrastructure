@@ -1,4 +1,4 @@
-# WW-12B.4 · five exact destinations for the r05 Chromium guest
+# WW-12B.5b · five exact destinations for the r05 Chromium guest
 
 [PR #13](https://github.com/taylorrussell-sudo/russell-pi-infrastructure/pull/13) · [Dated handoff and tests](HANDOFF-2027-01-01.md) · [Offline utility](r05.py)
 
@@ -6,7 +6,7 @@ The wall should open the selected GIF as an ordinary top-level destination in it
 
 ## Proposed authorization delta
 
-Insert the following five complete strings once each into the three existing authorization collections **only if all three gates match**. Each table goes from 19 distinct entries to 24. Preserve the order of the original 19 and every other byte. No domain, directory, extension or prefix grant. Exclude Highway 6. No alternate spelling, port (including explicit 443), user information, query or fragment.
+Insert the following five complete strings once each into the three existing authorization collections **only if all three gates match**. The dialog and worker initializers go from 19 entries to 24. The worker also keeps its existing fixed addition. The effective worker and native sets each go from 20 to 25. Preserve every original entry in order and every other byte. No domain, directory, extension or prefix grant. Exclude Highway 6. No alternate spelling, port (including explicit 443), user information, query or fragment.
 
 | Camera | HTTPS literal |
 |---|---|
@@ -20,7 +20,7 @@ The owner verified the previous utility and all six installed fingerprints. The 
 
 | Pinned role | Original authorization | Only proposed edit |
 |---|---|---|
-| Worker, 22 lines | Negative membership at 8 in the two-argument validator, sender/frame checks at 9–13, rejection at 16, native send at 17 | Append five literals to the Set at 1 if the read at 3 also passes |
+| Worker, 22 lines | Negative membership at 8 in the two-argument validator, sender/frame checks at 9–13, rejection at 16, native send at 17 | Append five literals to the Set at 1 if the fixed addition at 3 also passes |
 | First content script, 35 lines | Availability at 16 drives disabled state and label at 17–18. Trusted click at 28 checks the same destination property passed to the send at 30 | Append five literals to the Set at 4 |
 | Python host, 158 lines | Reject invalid schema, type or nonmember at 58–59. Return the identical validated URL field at 60. Caller denial at 118 is independent | Append five literals inside the frozenset at 13 |
 | Second pinned content script | 41 lines, no camera literals | Verify, never stage |
@@ -33,7 +33,7 @@ The first and second content roles follow the approved hashes, independent of ma
 **Reuse the existing wrapper.** Update the immutable Git revision to the HEAD in PR #13 and verify the public `wall/external-viewer/r05.py` SHA-256 below before use. Keep the original six private fingerprints and paths. Never derive expected hashes from the files under test. No installation, restart, network request or execution of installed code occurs in the utility.
 
 ```text
-f07830159c7dbbc049a2539e67818c0d5eeb2de8519b0ca75fca644300722dc1
+98ba950045c44f9f6dab301b36580336adb2bed19c6fbee4d2da3b284b7912cc
 ```
 
 The unchanged non-interactive invocation in a fresh user-owned mode 0700 private scratch directory outside Git, synced folders, installed directories and browser profiles is
@@ -44,7 +44,7 @@ python3 -IBS r05.py stage < paths.txt
 
 The public copy takes four canonical absolute file paths on standard input, one per line. In order these identify the launcher, loaded extension manifest, registered native executable and independent private JSON receipt. Its keys are `launcher`, `manifest`, `worker`, `content1`, `content2` and `host` with the approved lowercase SHA-256 values. A wrapper that privately supplies the same six values in `PINS` after checking the public utility continues to pass only the first three lines. Keep private inputs mode 0600. Use the existing variant once.
 
-**Only unresolved operation — worker line 3.** The owner report locates the second use of the Set without identifying its purpose. The same staging command checks it locally. A fixed literal membership probe must keep its answer. A derived Set of origins, hostnames or hosts must be invariant because the five GIFs share the authority of existing stills. These are supported examples, not a claim about the installed operation. A count, alias, mutation, variable probe, sequence, path projection or unknown operation blocks the entire stage. The worker’s decision at 8 and rejection before the send must independently match.
+**Verified fixed addition.** The worker uses a named constant on line 2 and adds it on line 3. Require a fixed HTTPS literal distinct from the initializer and all five GIFs. Check equality of the resulting 20 entries with the native collection before staging. The worker, dialog and native checks must all pass. Unknown patterns suppress all staging.
 
 | Exit | Action |
 |---|---|
