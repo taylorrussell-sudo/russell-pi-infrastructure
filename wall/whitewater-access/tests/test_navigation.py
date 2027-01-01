@@ -7,7 +7,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-from served import BASE, FROZEN, PATCH, EXPERT, entities
+from served import BASE, FROZEN, PATCH, OVERVIEW, EXPERT, entities
 from test_renderer import BRIDGE, COMPONENT, REPO, view
 
 KEYS = ("lodge", "summit", "raven", "glory", "weatherstick")
@@ -39,7 +39,7 @@ class Navigation(unittest.TestCase):
     def setUpClass(cls):
         cls.views = {
             (rev, flag): view.compile_view(*pair, BRIDGE)
-            for rev in (BASE, FROZEN, PATCH, EXPERT)
+            for rev in (BASE, FROZEN, PATCH, OVERVIEW, EXPERT)
             for flag, pair in entities(REPO, rev).items()
         }
         cls.photo = subprocess.check_output([
@@ -125,7 +125,7 @@ class Navigation(unittest.TestCase):
     def test_mobile_webkit(self):
         browser = self.pw.webkit.launch()
         self.addCleanup(browser.close)
-        p = self.mount(browser=browser)
+        p = self.mount(OVERVIEW, browser=browser)
         link = self.gallery()
         self.frame.locator('[data-gallery-cam="4"]').tap()
         link.tap()
@@ -134,6 +134,16 @@ class Navigation(unittest.TestCase):
         self.confirmed(4)
         expect(link).to_have_attribute("href", GIF[4])
         self.assertEqual(len(p.context.pages), 1)
+
+    def test_compact_selector_confirmation(self):
+        p = self.mount(OVERVIEW)
+        f = self.frame
+        f.locator("#camera-select").select_option("1")
+        f.locator('#camlink a[href$=".gif"]').tap()
+        expect(self.open).to_be_visible()
+        self.confirmed(1)
+        p.evaluate("card.onHide();card.onShow()")
+        expect(f.locator("#camera-select")).to_have_value("1")
 
     def test_overview_and_return(self):
         p = self.mount(FROZEN, width=1366)
@@ -245,7 +255,7 @@ class Navigation(unittest.TestCase):
         self.assertEqual(self.visits, [])
 
     def test_disabled_or_legacy(self):
-        for rev, flag in ((BASE, "on"), (PATCH, "off"), (EXPERT, "off"), (FROZEN, "off"), (BASE, "off")):
+        for rev, flag in ((BASE, "on"), (OVERVIEW, "off"), (PATCH, "off"), (EXPERT, "off"), (FROZEN, "off"), (BASE, "off")):
             p = self.mount(rev, flag)
             p.evaluate(f"card.deliver(card.port,{REQUEST})")
             self.assertEqual(p.evaluate("calls"), 1)

@@ -1,0 +1,257 @@
+{
+  "version": "0.3.2",
+  "base": "805af2417b365f61787d9d075e12077027d5e971",
+  "package_commit": "351a26cb5b036889755184cb5839837c4046aa3c",
+  "previous_version": "0.3.1",
+  "previous_package_commit": "2b8e58694cf31d1ddd24edc429220b258b01a0ec",
+  "previous_manifest_sha256": "991e5b33ac0120c493a059958d231616e3dd64d5f18eafbacc4c784f0866076b",
+  "previous_git_archive_tar_sha256": "55502be88956c87ac321c1f03ba2801621c83a47aebc00bd3e3140f0760d45a6",
+  "mountain_review": "62295abdc3cab21fb049ab9fa273645c360cfdaa",
+  "mountain_merge": "e8d299a2ed29626ade4af596fc4df22264276cdb",
+  "resource": {
+    "type": "module",
+    "url": "/local/russell-wall-whitewater.js?v=0.3.0"
+  },
+  "install_root": "/config",
+  "metadata": "Preserve each verified 0.3.1 file's numeric UID, GID and mode exactly. Stop on drift.",
+  "git_archive_tar_sha256": "658b70f9647f5a3b17557740c1de9cbfa76d844ca2729b8d1ec0f8379408297f",
+  "installed": {
+    "custom_components/russell_wall_whitewater/__init__.py": {
+      "previous_sha256": "87d1de45ee601ecc557e0422bf9f89387f2c4fe902bda37fb1e4a1ddaebd1326",
+      "sha256": "87d1de45ee601ecc557e0422bf9f89387f2c4fe902bda37fb1e4a1ddaebd1326",
+      "bytes": 7854
+    },
+    "custom_components/russell_wall_whitewater/bridge.js": {
+      "previous_sha256": "375891be96d57e726c0c273e4c98c7dd27169915d42bed26b104c579687645e4",
+      "sha256": "375891be96d57e726c0c273e4c98c7dd27169915d42bed26b104c579687645e4",
+      "bytes": 2666
+    },
+    "custom_components/russell_wall_whitewater/manifest.json": {
+      "previous_sha256": "bae2ec1ae6eec9be6727e6db0dcde02793c3316183e18eba4f4dc13cd035e1c1",
+      "sha256": "f54c15b124406f1fa27d95f0fe9107cc6958c67f76bf3a3ce1dd1af56030ef66",
+      "bytes": 317
+    },
+    "custom_components/russell_wall_whitewater/view.py": {
+      "previous_sha256": "994bda539970c8aff5923b9fc74b04653e7a52d88d366bfa3085e319a54ab6d4",
+      "sha256": "625f43331161b0f709744f0d8f130a2168e35bd7967ce4a2d40812e745e41e92",
+      "bytes": 10510
+    },
+    "www/russell-wall-whitewater.js": {
+      "previous_sha256": "54662b7d35a2e18126e2a3cafe29842f175707f3739ed3b2487170ac8da7f8d8",
+      "sha256": "54662b7d35a2e18126e2a3cafe29842f175707f3739ed3b2487170ac8da7f8d8",
+      "bytes": 15773
+    }
+  },
+  "renderers": [
+    {
+      "mountain": "0.6.0",
+      "application": "d114cfc567e660edf4edf35c2a7982280dad5a2c",
+      "webcams": false,
+      "host_confirmation": false,
+      "html_bytes": 117176,
+      "html_sha256": "b19f2820b8f4eebf7926983d8b07a3ff3fda5f3bfb4b1a8f46df89163e6c7890",
+      "script_bytes": 40923,
+      "script_sha256": "b9c1c41ce7d7ae169ea2ec92dadd4a22e8fdf7eb7d369c72976d19b4481f8b3f",
+      "accepted_by_0_3_1": true,
+      "previous_template_sha256": "0bff58687a2537624d58e15acc67e7ba77a0861486759bce9ca03d63654356e6",
+      "template_sha256": "0bff58687a2537624d58e15acc67e7ba77a0861486759bce9ca03d63654356e6",
+      "template_bytes": 161148,
+      "script_sha256_base64": [
+        "N1iRvpbVfnJsDCc+TJjH3ScWmRXUK+0msQTFeWh2ReQ=",
+        "eEmKF/LIgqrpeG6scDPyED6Fl3dZVhtWrbrdiNiGZgI=",
+        "pWbExnuFS5gedqmYe7ChN/NHgBgfE4oHjXrHU7M89W4=",
+        "gIV2d5BLVQnrGNorUe/fCMdm4B5tIGordGoswlQoMB8=",
+        "w6Nf5hi9MDHbqGDkI++wNR6qnyMcCJuwXvk/NQzx3Co="
+      ]
+    },
+    {
+      "mountain": "0.6.0",
+      "application": "d114cfc567e660edf4edf35c2a7982280dad5a2c",
+      "webcams": true,
+      "host_confirmation": false,
+      "html_bytes": 117200,
+      "html_sha256": "47357c82e7dd8e402dcd658a5fae4f6fa9837db85cd2de1aeca6586c16fbc6ec",
+      "script_bytes": 40923,
+      "script_sha256": "b9c1c41ce7d7ae169ea2ec92dadd4a22e8fdf7eb7d369c72976d19b4481f8b3f",
+      "accepted_by_0_3_1": true,
+      "previous_template_sha256": "308b789bb8e912db5328606fabe6ac41993a84767714497e0793d5723bfc14d5",
+      "template_sha256": "308b789bb8e912db5328606fabe6ac41993a84767714497e0793d5723bfc14d5",
+      "template_bytes": 161251,
+      "script_sha256_base64": [
+        "N1iRvpbVfnJsDCc+TJjH3ScWmRXUK+0msQTFeWh2ReQ=",
+        "eEmKF/LIgqrpeG6scDPyED6Fl3dZVhtWrbrdiNiGZgI=",
+        "pWbExnuFS5gedqmYe7ChN/NHgBgfE4oHjXrHU7M89W4=",
+        "gIV2d5BLVQnrGNorUe/fCMdm4B5tIGordGoswlQoMB8=",
+        "w6Nf5hi9MDHbqGDkI++wNR6qnyMcCJuwXvk/NQzx3Co="
+      ]
+    },
+    {
+      "mountain": "0.7.0",
+      "application": "9d991908c9292e72c94ab619a7cc8f55209aff40",
+      "webcams": false,
+      "host_confirmation": false,
+      "html_bytes": 131953,
+      "html_sha256": "526ddfeb248c7f76c11a653ddc91e5da52ff68b5ad4f036af73417f106bec44d",
+      "script_bytes": 63771,
+      "script_sha256": "abfe5889a4bd15d01f1c296ad7a7812a56470539e47db58ffc1612a1cd2fecb6",
+      "accepted_by_0_3_1": true,
+      "previous_template_sha256": "57baf59a2a8f6cb77019f15b42d34db12412500b1adb11182b1ec6a3d0864252",
+      "template_sha256": "57baf59a2a8f6cb77019f15b42d34db12412500b1adb11182b1ec6a3d0864252",
+      "template_bytes": 198913,
+      "script_sha256_base64": [
+        "N1iRvpbVfnJsDCc+TJjH3ScWmRXUK+0msQTFeWh2ReQ=",
+        "eEmKF/LIgqrpeG6scDPyED6Fl3dZVhtWrbrdiNiGZgI=",
+        "ewoMRqgIYmXDjVgUh32sAt/l9caENTrZwiy/0DqInDs=",
+        "yXQ8gIZGHuViuq0Q1WAz908rnH1iWjIdQRhqi/RdwCI=",
+        "W6sKJnTs7V94wEex2Sf5Is8J9V8GHi3brWJ6IVkP2II="
+      ]
+    },
+    {
+      "mountain": "0.7.0",
+      "application": "9d991908c9292e72c94ab619a7cc8f55209aff40",
+      "webcams": true,
+      "host_confirmation": true,
+      "html_bytes": 131977,
+      "html_sha256": "ed58f79c99417e12fd886027ed34446fc344654f164dda8ad42dc24b0d35aad1",
+      "script_bytes": 63771,
+      "script_sha256": "abfe5889a4bd15d01f1c296ad7a7812a56470539e47db58ffc1612a1cd2fecb6",
+      "accepted_by_0_3_1": true,
+      "previous_template_sha256": "c8fa84933df717f4db6c4d84a2aaffe6d584e4582cb9e9179b6e4eb66103888f",
+      "template_sha256": "c8fa84933df717f4db6c4d84a2aaffe6d584e4582cb9e9179b6e4eb66103888f",
+      "template_bytes": 200753,
+      "script_sha256_base64": [
+        "wP2Dbs8i8IX99gbYFDxP5Bcw75bLuLFSDyYzrh42D3o=",
+        "eEmKF/LIgqrpeG6scDPyED6Fl3dZVhtWrbrdiNiGZgI=",
+        "ewoMRqgIYmXDjVgUh32sAt/l9caENTrZwiy/0DqInDs=",
+        "yXQ8gIZGHuViuq0Q1WAz908rnH1iWjIdQRhqi/RdwCI=",
+        "W6sKJnTs7V94wEex2Sf5Is8J9V8GHi3brWJ6IVkP2II="
+      ]
+    },
+    {
+      "mountain": "0.7.1",
+      "application": "55bc4b5ce914e42fd554a6e4f5c9a230eef8bb65",
+      "webcams": false,
+      "host_confirmation": false,
+      "html_bytes": 136922,
+      "html_sha256": "677214638f5dec7d2aa06cbd8d464ae61a0dea568c126420780e95a6221123a7",
+      "script_bytes": 67268,
+      "script_sha256": "24cb9637137bf1629202e0da062aaa7d04aa7ef90bd0c9333308bbfeec5ecb36",
+      "accepted_by_0_3_1": true,
+      "previous_template_sha256": "671928f2047bfafd5e516906ec8b03e62f072fea29f4be41b5cdd7788bafd546",
+      "template_sha256": "671928f2047bfafd5e516906ec8b03e62f072fea29f4be41b5cdd7788bafd546",
+      "template_bytes": 207379,
+      "script_sha256_base64": [
+        "N1iRvpbVfnJsDCc+TJjH3ScWmRXUK+0msQTFeWh2ReQ=",
+        "eEmKF/LIgqrpeG6scDPyED6Fl3dZVhtWrbrdiNiGZgI=",
+        "4UbhxkM+Awcv1WYmR6HCEbHG/DcJnfoaZzNbZAIFGVo=",
+        "xCceUs+VgF5thoX2Wi8PqtmjxgkWgqFTIRVLB9lzd5Y=",
+        "dpmCf8PcPMwbvH4nIsM1p1h1v5ZSsfOKMYUp6MndHEc="
+      ]
+    },
+    {
+      "mountain": "0.7.1",
+      "application": "55bc4b5ce914e42fd554a6e4f5c9a230eef8bb65",
+      "webcams": true,
+      "host_confirmation": true,
+      "html_bytes": 136946,
+      "html_sha256": "7610b8b66a28ae38bb958e3888e91841a2faa47d08c825dec99dabd3409cb1f4",
+      "script_bytes": 67268,
+      "script_sha256": "24cb9637137bf1629202e0da062aaa7d04aa7ef90bd0c9333308bbfeec5ecb36",
+      "accepted_by_0_3_1": true,
+      "previous_template_sha256": "ea53fcbad8ce18bf6249d6925c3feb5010da569faa71aad0c79a95af3267497a",
+      "template_sha256": "ea53fcbad8ce18bf6249d6925c3feb5010da569faa71aad0c79a95af3267497a",
+      "template_bytes": 209219,
+      "script_sha256_base64": [
+        "wP2Dbs8i8IX99gbYFDxP5Bcw75bLuLFSDyYzrh42D3o=",
+        "eEmKF/LIgqrpeG6scDPyED6Fl3dZVhtWrbrdiNiGZgI=",
+        "4UbhxkM+Awcv1WYmR6HCEbHG/DcJnfoaZzNbZAIFGVo=",
+        "xCceUs+VgF5thoX2Wi8PqtmjxgkWgqFTIRVLB9lzd5Y=",
+        "dpmCf8PcPMwbvH4nIsM1p1h1v5ZSsfOKMYUp6MndHEc="
+      ]
+    },
+    {
+      "mountain": "0.7.2",
+      "application": "756b747485c983d31bb8a3849478f7b6c98cc1e5",
+      "webcams": false,
+      "host_confirmation": false,
+      "html_bytes": 140912,
+      "html_sha256": "0db4724e65eb2c085fd12085232cb8adc2d9e72f76b7516a07c1dde7d7abb7fd",
+      "script_bytes": 71476,
+      "script_sha256": "edbd827902f886bcf9725f3144ac3978ee05d558c9e391cbdf94992fc7af00fb",
+      "accepted_by_0_3_1": true,
+      "previous_template_sha256": "edf4cac63f2b99cce4acf499791f99f7031bb2089afd908206c8288ea1957309",
+      "template_sha256": "edf4cac63f2b99cce4acf499791f99f7031bb2089afd908206c8288ea1957309",
+      "template_bytes": 215577,
+      "script_sha256_base64": [
+        "N1iRvpbVfnJsDCc+TJjH3ScWmRXUK+0msQTFeWh2ReQ=",
+        "eEmKF/LIgqrpeG6scDPyED6Fl3dZVhtWrbrdiNiGZgI=",
+        "opLGUOVY2v8KXtVUIkMn4MXA/BJzMvkry8eJbdQmLeU=",
+        "xCceUs+VgF5thoX2Wi8PqtmjxgkWgqFTIRVLB9lzd5Y=",
+        "xzSL+2zkN8a1blJtIeG6xVYAIfnYTP4k7DFfH/j9fmg="
+      ]
+    },
+    {
+      "mountain": "0.7.2",
+      "application": "756b747485c983d31bb8a3849478f7b6c98cc1e5",
+      "webcams": true,
+      "host_confirmation": true,
+      "html_bytes": 140936,
+      "html_sha256": "9b52bd49168b04335280f887c85593dd8e7ecd3b3ee40a57dd58a0506ba45072",
+      "script_bytes": 71476,
+      "script_sha256": "edbd827902f886bcf9725f3144ac3978ee05d558c9e391cbdf94992fc7af00fb",
+      "accepted_by_0_3_1": true,
+      "previous_template_sha256": "6c1c03599ce94a8928c9b97c9491654a081fbc672ed5dafa9684d769e3af1e55",
+      "template_sha256": "6c1c03599ce94a8928c9b97c9491654a081fbc672ed5dafa9684d769e3af1e55",
+      "template_bytes": 217417,
+      "script_sha256_base64": [
+        "wP2Dbs8i8IX99gbYFDxP5Bcw75bLuLFSDyYzrh42D3o=",
+        "eEmKF/LIgqrpeG6scDPyED6Fl3dZVhtWrbrdiNiGZgI=",
+        "opLGUOVY2v8KXtVUIkMn4MXA/BJzMvkry8eJbdQmLeU=",
+        "xCceUs+VgF5thoX2Wi8PqtmjxgkWgqFTIRVLB9lzd5Y=",
+        "xzSL+2zkN8a1blJtIeG6xVYAIfnYTP4k7DFfH/j9fmg="
+      ]
+    },
+    {
+      "mountain": "0.8.0",
+      "application": "e8d299a2ed29626ade4af596fc4df22264276cdb",
+      "webcams": false,
+      "host_confirmation": false,
+      "html_bytes": 157127,
+      "html_sha256": "8c4b4f86801b8c3239f4b1e01c5391e04e7be637af2f1edec695e28ff8a851ac",
+      "script_bytes": 87448,
+      "script_sha256": "d60749ebab0872292db2911ab48fea29c8c9af60db73f40fa75d4805d7cf671f",
+      "accepted_by_0_3_1": false,
+      "previous_template_sha256": null,
+      "template_sha256": "484817a7af8fdf58d88b14a1f53b501d4ce888fc067d76e9b06c5455aa9cb106",
+      "template_bytes": 247764,
+      "script_sha256_base64": [
+        "N1iRvpbVfnJsDCc+TJjH3ScWmRXUK+0msQTFeWh2ReQ=",
+        "eEmKF/LIgqrpeG6scDPyED6Fl3dZVhtWrbrdiNiGZgI=",
+        "4MIDdsc00WnvNoVmvngcbdPzOPy2H8ZNygBWCYeutcs=",
+        "xCceUs+VgF5thoX2Wi8PqtmjxgkWgqFTIRVLB9lzd5Y=",
+        "hGLMReivSbX/DnV4zxfLz7Jsg/P+Pi9oUeSIkt0D64s="
+      ]
+    },
+    {
+      "mountain": "0.8.0",
+      "application": "e8d299a2ed29626ade4af596fc4df22264276cdb",
+      "webcams": true,
+      "host_confirmation": true,
+      "html_bytes": 157151,
+      "html_sha256": "212aac02bfa09424fb2e3c15de7e485e895a17abc76ee2804e1899e5f622f875",
+      "script_bytes": 87448,
+      "script_sha256": "d60749ebab0872292db2911ab48fea29c8c9af60db73f40fa75d4805d7cf671f",
+      "accepted_by_0_3_1": false,
+      "previous_template_sha256": null,
+      "template_sha256": "aa7336a42a9f181d517ff4ec85a7f7580425f7a3ea8aac681c0087a0604c6c55",
+      "template_bytes": 249604,
+      "script_sha256_base64": [
+        "wP2Dbs8i8IX99gbYFDxP5Bcw75bLuLFSDyYzrh42D3o=",
+        "eEmKF/LIgqrpeG6scDPyED6Fl3dZVhtWrbrdiNiGZgI=",
+        "4MIDdsc00WnvNoVmvngcbdPzOPy2H8ZNygBWCYeutcs=",
+        "xCceUs+VgF5thoX2Wi8PqtmjxgkWgqFTIRVLB9lzd5Y=",
+        "hGLMReivSbX/DnV4zxfLz7Jsg/P+Pi9oUeSIkt0D64s="
+      ]
+    }
+  ]
+}

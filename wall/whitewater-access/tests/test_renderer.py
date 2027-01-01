@@ -1,4 +1,4 @@
-"""Run with MOUNTAIN pointing at a read-only clone containing the PR #51 history."""
+"""Run with MOUNTAIN pointing at a read-only clone containing the PR #54 history."""
 
 import base64
 import hashlib
@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from served import (
     BASE, FROZEN, PATCH, PATCH_REVIEW, MERGED, REVIEW, SUPERSEDED,
-    EXPERT, EXPERT_REVIEW, EXPERT_MERGE, entities,
+    EXPERT, EXPERT_REVIEW, EXPERT_MERGE, OVERVIEW, OVERVIEW_REVIEW, entities,
 )
 
 COMPONENT = (
@@ -39,12 +39,12 @@ def digest(body):
 class Renderer(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.served = {rev: entities(REPO, rev) for rev in (BASE, FROZEN, PATCH, EXPERT, SUPERSEDED)}
+        cls.served = {rev: entities(REPO, rev) for rev in (BASE, FROZEN, PATCH, EXPERT, OVERVIEW, SUPERSEDED)}
         cls.oracle = json.loads(reference("host-reference.json"))
         cls.release = json.loads(reference("release.json"))
 
     def test_transition_and_rollback(self):
-        self.assertEqual(len(view.RENDERERS), 8)
+        self.assertEqual(len(view.RENDERERS), 10)
         for rev, key in (
             (BASE, "accepted_and_rollback"),
             (FROZEN, "candidate"),
@@ -146,6 +146,39 @@ class Renderer(unittest.TestCase):
                 return re.sub("'sha256-[^']+'", "'sha256-...'", tag)
             self.assertEqual(policy(result), policy(old))
 
+    def test_overview_and_reversal(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-C", REPO, *args])
+
+        def record(name):
+            return json.loads(git("show", OVERVIEW + ":review/ww-12a-2/" + name))
+
+        self.assertEqual(git("rev-parse", OVERVIEW + "^{tree}"),
+                         git("rev-parse", OVERVIEW_REVIEW + "^{tree}"))
+        release = record("release.json")
+        pins = record("manifest.json")
+        templates = record("templates.json")
+        self.assertEqual(pins, release["candidate"]["sha256"])
+        self.assertEqual(pins["native_block"], digest(view.NATIVE_07.encode()))
+        self.assertEqual(pins["fixture_block"], digest(view.AUTHENTICATED_07.encode()))
+        for rev, name in ((EXPERT, "baseline"), (OVERVIEW, "candidate"), (EXPERT, "baseline")):
+            row = release[name]
+            git("diff", "--exit-code", row["commit"], rev, "--", "index.html", "mountain_service", "poc")
+            for flag, (page, js) in self.served[rev].items():
+                key = "html_" + flag
+                for field, data in ((key, page), ("dashboard_js", js)):
+                    self.assertEqual(len(data), row["served_bytes"][field])
+                    self.assertEqual(digest(data), row["sha256"][field])
+                result = view.compile_view(page, js, BRIDGE)
+                if rev == OVERVIEW:
+                    self.assertEqual(digest(result.encode()), templates[key])
+                self.assertNotRegex(result, r"(local|session)Storage\.")
+                self.assertEqual(result.count(view.LAPSE_HOOK), int(flag == "on"))
+                self.assertEqual(result.count("@@MOUNTAIN_SESSION@@"), 1)
+                self.assertEqual(result.count("'sha256-"), 5)
+                with self.assertRaises(ValueError):
+                    view.compile_view(page, js, BRIDGE + " ")
+
     def test_expert_wrong_variant_script_and_bridge(self):
         page, js = self.served[EXPERT]["on"]
         for original, changed in (
@@ -200,7 +233,7 @@ class Renderer(unittest.TestCase):
                 view.adapt_07(script)
 
     def test_byte_drift(self):
-        for rev in (BASE, FROZEN, PATCH, EXPERT):
+        for rev in (BASE, FROZEN, PATCH, EXPERT, OVERVIEW):
             for page, js in self.served[rev].values():
                 for change in (
                     lambda b: b[:-1],
