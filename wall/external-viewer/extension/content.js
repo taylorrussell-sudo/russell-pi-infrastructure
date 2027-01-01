@@ -4,7 +4,9 @@
   const site = "__WW_SITE__";
   const wall = "http://127.0.0.1:8123";
   const portName = "whitewater.lapse.1";
-  const live = () => !document.hidden && !document.prerendering;
+  // Only an already verified transfer may cover the wall. Page retirement,
+  // changed frames, opt-out and selection changes remain terminal while covered.
+  const live = covered => (!document.hidden || covered === true) && !document.prerendering;
   const primary = e => e.isTrusted && e.button === 0 && !e.defaultPrevented &&
     !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
   const visible = node => node?.isConnected && node.checkVisibility({
@@ -13,13 +15,17 @@
 
   if (self === top) {
     if (location.origin !== wall) return;
-    const current = () => {
-      let frame = document.activeElement;
-      while (frame?.shadowRoot?.activeElement) frame = frame.shadowRoot.activeElement;
-      return location.href === site.parent && live() && frame instanceof HTMLIFrameElement &&
-        visible(frame) && frame.src === site.child && !frame.hasAttribute("srcdoc");
-    };
+    function activeFrame() {
+      let node = document.activeElement;
+      while (node?.shadowRoot?.activeElement) node = node.shadowRoot.activeElement;
+      return node;
+    }
     chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+      const frame = activeFrame();
+      let covered = false;
+      const current = () => location.href === site.parent && live(covered) &&
+        frame instanceof HTMLIFrameElement && visible(frame) && frame.src === site.child &&
+        !frame.hasAttribute("srcdoc") && (covered || frame === activeFrame());
       if (sender.id !== chrome.runtime.id || sender.tab || msg?.op !== portName ||
           typeof msg.token !== "string" || !/^[a-f0-9]{32}$/.test(msg.token) ||
           !current() || !document.hasFocus()) return;
@@ -28,31 +34,43 @@
       const stop = () => {
         clearInterval(timer);
         removeEventListener("pagehide", stop);
-        document.removeEventListener("visibilitychange", stop);
+        document.removeEventListener("visibilitychange", check);
+        document.removeEventListener("freeze", stop);
+        removeEventListener("popstate", check);
+        observer.disconnect();
         port.disconnect();
       };
-      const timer = setInterval(() => { if (!current()) stop(); }, 250);
+      const check = () => { if (!current()) stop(); };
+      const timer = setInterval(check, 250);
+      const observer = new MutationObserver(check);
+      observer.observe(frame, {attributes:true, attributeFilter:["src","srcdoc","hidden"]});
       addEventListener("pagehide", stop);
-      document.addEventListener("visibilitychange", stop);
+      addEventListener("popstate", check);
+      document.addEventListener("visibilitychange", check);
+      document.addEventListener("freeze", stop);
       port.onDisconnect.addListener(stop);
       port.onMessage.addListener(msg => {
-        if (msg !== "verify" || !current() || !document.hasFocus()) return stop();
-        port.postMessage("current");
+        if (covered || !current() || !document.hasFocus()) return stop();
+        if (msg === "verify") port.postMessage("current");
+        else if (msg === "cover") {
+          covered = true;
+          port.postMessage("bound");
+        } else stop();
       });
     });
     return;
   }
 
-  const source = () => self !== top && parent === top && location.href === site.child &&
+  const source = covered => self !== top && parent === top && location.href === site.child &&
     location.ancestorOrigins.length === 1 && location.ancestorOrigins[0] === wall &&
-    live() && document.body?.hasAttribute("data-live") &&
+    live(covered) && document.body?.hasAttribute("data-live") &&
     document.body.hasAttribute("data-whitewater-webcams") &&
     !document.body.hasAttribute("data-resort-stills-demo");
   if (parent !== top || location.href !== site.child) return;
   const keys = ["lodge","summit","raven","glory","weatherstick"];
   const byId = id => document.getElementById(id);
-  function selection(a) {
-    if (!source() || !visible(a) || a.target !== "_blank" || a.rel !== "noopener noreferrer" ||
+  function selection(a, covered = false) {
+    if (!source(covered) || !visible(a) || a.target !== "_blank" || a.rel !== "noopener noreferrer" ||
         a.hasAttribute("download") || a.hasAttribute("ping") || byId("external-link-dialog")?.open)
       return;
     const index = a.dataset.lapse;
@@ -113,9 +131,9 @@
     const choice = selection(a);
     if (!choice) return notice(a, "This time-lapse is not approved.", false);
     const started = performance.now();
-    const current = () => selection(a)?.href === choice.href;
+    const current = () => selection(a, accepted)?.href === choice.href;
     const fresh = () => current() && document.hasFocus() && performance.now()-started < 3000;
-    let port, timer, accepted = false, finished = false;
+    let port, timer, observer, accepted = false, finished = false;
     active = true;
     function end(result) {
       if (finished) return;
@@ -124,18 +142,26 @@
       clearInterval(timer);
       removeEventListener("pagehide", cancel);
       removeEventListener("blur", blur);
-      document.removeEventListener("visibilitychange", cancel);
+      document.removeEventListener("visibilitychange", visibility);
+      document.removeEventListener("freeze", cancel);
+      observer?.disconnect();
       port?.disconnect();
-      if (!live() || result === "cancel") return;
-      if (result !== "closed" && current()) {
-        notice(a, accepted ? "Playback stopped unexpectedly." : "Could not open the viewer.", true);
-      } else if (source()) {
-        const replacement = byId(choice.holder)?.querySelector("a[data-lapse]");
-        const target = selection(replacement)?.key === choice.key ? replacement : choice.control;
-        if (visible(target)) target.focus({preventScroll:true});
-      }
+      if (result === "cancel") return;
+      const restore = () => {
+        if (!live() || !source() || active) return;
+        if (result !== "closed" && current()) {
+          notice(a, accepted ? "Playback stopped unexpectedly." : "Could not open the viewer.", true);
+        } else {
+          const replacement = byId(choice.holder)?.querySelector("a[data-lapse]");
+          const target = selection(replacement)?.key === choice.key ? replacement : choice.control;
+          if (visible(target)) target.focus({preventScroll:true});
+        }
+      };
+      if (live()) restore();
+      else document.addEventListener("visibilitychange", restore, {once:true});
     }
     const cancel = () => end("cancel");
+    const visibility = () => { if (!current()) cancel(); };
     const blur = () => { if (!accepted) cancel(); };
     try {
       port = chrome.runtime.connect({name:portName});
@@ -155,7 +181,12 @@
       }, 200);
       addEventListener("pagehide", cancel);
       addEventListener("blur", blur);
-      document.addEventListener("visibilitychange", cancel);
+      document.addEventListener("visibilitychange", visibility);
+      document.addEventListener("freeze", cancel);
+      observer = new MutationObserver(visibility);
+      observer.observe(document.body, {attributes:true, subtree:true, childList:true,
+        attributeFilter:["data-live","data-whitewater-webcams","data-resort-stills-demo","href",
+          "open","aria-current","aria-pressed","data-camera","data-lapse","hidden"]});
       port.postMessage({key:choice.key, href:choice.href});
     } catch { end("failed"); }
   }

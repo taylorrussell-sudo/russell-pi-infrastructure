@@ -13,6 +13,16 @@
   const exact = (m, fields) => !!m && Object.getPrototypeOf(m) === Object.prototype &&
     Object.keys(m).sort().join(" ") === fields && Object.keys(m).length === fields.split(" ").length;
   let session;
+  // Tab switches do not depend on visibility events, which also occur when
+  // our own GTK window covers the active tab.
+  chrome.tabs.onActivated.addListener(({tabId,windowId}) => {
+    if (session?.windowId === windowId && session.id !== tabId) session.stop();
+  });
+  chrome.tabs.onRemoved.addListener(id => { if (session?.id === id) session.stop(); });
+  chrome.tabs.onUpdated.addListener((id,change) => {
+    if (session?.id === id && (change.status === "loading" || change.discarded ||
+        (change.url && change.url !== site.parent))) session.stop();
+  });
   chrome.runtime.onConnect.addListener(child => {
     if (child.name.startsWith(portName+".")) {
       if (session?.attach(child)) return;
@@ -42,6 +52,11 @@
         throw Error();
     }
     async function checked(parent, answer) {
+      if (phase === "bind" && parent && answer === "bound") {
+        phase = "accept";
+        child.postMessage("accept");
+        return;
+      }
       if (phase !== "verify" || answer !== "current" || (parent ? fromTop : fromChild)) return stop();
       if (parent) fromTop = true;
       else fromChild = true;
@@ -49,8 +64,8 @@
         phase = "checking";
         await focused();
         if (phase !== "checking") return;
-        phase = "accept";
-        child.postMessage("accept");
+        phase = "bind";
+        top.postMessage("cover");
       }
     }
     function reply(msg) {
@@ -68,7 +83,7 @@
         stop();
       } else stop();
     }
-    session = {attach(p) {
+    session = {id, windowId:sender.tab.windowId, stop, attach(p) {
       if (phase !== "parent" || p.name !== portName+"."+token || !valid(p.sender,true) ||
           p.sender.tab.id !== id || p.sender.documentId === sender.documentId) return false;
       top = p;

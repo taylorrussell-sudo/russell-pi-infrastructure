@@ -35,7 +35,7 @@ function worker({focused=true}={}) {
     assert.equal(host,"example.viewer"); return native;
   }};
   const chrome = {runtime,windows:{get:async () => ({focused})},
-    tabs:{get:async()=>tab,sendMessage:async(id,msg,frame)=>{
+    tabs:{onActivated:event(),onRemoved:event(),onUpdated:event(),get:async()=>tab,sendMessage:async(id,msg,frame)=>{
       assert.equal(id,1);assert.equal(frame.frameId,0); request.push(msg);
     }}};
   const context = vm.createContext({chrome,crypto,URL,setTimeout,clearTimeout});
@@ -47,7 +47,7 @@ function worker({focused=true}={}) {
     const p = port(sender,name);
     runtime.onConnect.send(p);return p;
   }
-  return {connect,request,message,native};
+  return {connect,request,message,native,tabs:chrome.tabs};
 }
 
 test("five worker round trips require fresh parent, frame, native challenge and single acceptance",async()=>{
@@ -66,6 +66,8 @@ test("five worker round trips require fresh parent, frame, native challenge and 
     message(src,"current");await tick();
     assert.equal(native.posted.length,1);
     message(top,"current");await tick();
+    assert.equal(top.posted[1],"cover");
+    message(top,"bound");
     assert.equal(src.posted[1],"accept");
     message(src,"ready");
     assert.deepEqual({...native.posted[1]},{op:"play",key,href:url(key),nonce:"a".repeat(32)});
@@ -122,10 +124,10 @@ function content(index,area,options={}) {
   const top={},body={hasAttribute:f=>f==="data-resort-stills-demo"?!!options.demo:!options.off,
     append:()=>{}};
   const document={getElementById:id=>nodes[id],body,hidden:options.hidden,hasFocus:()=>true,
-    querySelector:()=>({dataset:{tab}}),addEventListener(){},removeEventListener(){},
+    querySelector:()=>({dataset:{tab}}),addEventListener:(name,f)=>events[name]=f,removeEventListener(){},
     createElement:()=>({style:{},addEventListener(){},append(){},showModal(){p.rejected=true;}})};
   let prevented=false;
-  const ctx={self:{},top,parent:options.nested?{}:top,performance,document,
+  const ctx={MutationObserver:class {observe(){} disconnect(){}},self:{},top,parent:options.nested?{}:top,performance,document,
     location:{href:child,ancestorOrigins:[options.foreign?"https://bad.example":new URL(parent).origin]},
     addEventListener:(name,f)=>events[name]=f,removeEventListener(){},setInterval(){},clearInterval(){},
     chrome:{runtime:{connect:()=>p}}};
@@ -133,7 +135,7 @@ function content(index,area,options={}) {
   const click=()=>events[options.event||"click"]?.({target:a,type:options.event||"click",isTrusted:true,
     button:0,preventDefault(){prevented=true;},stopImmediatePropagation(){},...options.eventFields});
   click();click();
-  return {p,prevented,events};
+  return {p,prevented,events,document,a};
 }
 
 test("selected live anchor, both overview controls, gallery, dialog, rapid taps and return",()=>{
@@ -178,5 +180,60 @@ test("read-only source agreement at both pinned Mountain revisions",()=>{
     for (const s of ["cam","galleryCam","dialogCam"])assert(index.includes("timeLapse("+s+")"));
     for (const id of ["camlink","gallery-history","dialog-camera-links"])assert(index.includes('id="'+id+'"'));
     assert(index.includes("!liveResortStills || index === roadCamera"));
+  }
+});
+
+test("cover is safe after acceptance only, retirement and changed selection close the port",()=>{
+  for (const cause of ["freeze","pagehide","changed"]) {
+    const {document,p,events,a}=content(0,"compact");
+    p.onMessage.send("verify");p.onMessage.send("accept");
+    document.hidden=true;
+    events.blur();events.visibilitychange();
+    assert(!p.closed);
+    if(cause==="changed"){a.dataset.lapse="3";events.visibilitychange();}
+    else events[cause]();
+    assert(p.closed);
+  }
+  const {document,p,events}=content(1,"overview");
+  document.hidden=true;events.visibilitychange();assert(p.closed);
+});
+test("browser tab switch, discard, navigation and removal revoke the viewer",()=>{
+  for (const reason of ["switch","removed","loading","discarded","url"]) {
+    const {connect,tabs}=worker(),p=connect();
+    tabs.onActivated.send({tabId:1,windowId:2});assert(!p.closed);
+    if (reason==="switch")tabs.onActivated.send({tabId:3,windowId:2});
+    else if (reason==="removed")tabs.onRemoved.send(1);
+    else tabs.onUpdated.send(1,reason==="loading"?{status:"loading"}:{[reason]:true});
+    assert(p.closed);
+  }
+});
+test("parent binds the focused iframe, tolerates approved coverage, rejects detachment and route changes",()=>{
+  for (const scenario of ["remove","route","early","wrong-frame","wrong-origin","pagehide"]) {
+    const events={},runtime={id:"fixture",onMessage:event()},p=port();
+    let connected=false;
+    runtime.connect=()=>{connected=true;return p;};
+    class HTMLIFrameElement {}
+    const frame=Object.assign(new HTMLIFrameElement(),{src:child,isConnected:true,
+      checkVisibility:()=>true,getBoundingClientRect:()=>({width:400,height:600}),hasAttribute:()=>false});
+    const document={activeElement:frame,hasFocus:()=>true,
+      addEventListener:(name,f)=>events[name]=f,removeEventListener(){}};
+    const location=new URL(parent);
+    const top={};
+    vm.runInNewContext(script("content"),{document,location,self:top,top,chrome:{runtime},
+      MutationObserver:class{observe(){} disconnect(){}},HTMLIFrameElement,
+      addEventListener:(name,f)=>events[name]=f,removeEventListener(){},setInterval(){},clearInterval(){}});
+    if(scenario==="wrong-frame")frame.src=child+"bad";
+    if(scenario==="wrong-origin")location.href="https://wrong.example/";
+    runtime.onMessage.send({op:channel,token:"c".repeat(32)},{id:runtime.id},()=>{});
+    if(scenario.startsWith("wrong")){assert(!connected);continue;}
+    p.onMessage.send("verify");
+    if(scenario!=="early")p.onMessage.send("cover");
+    document.hidden=true;document.activeElement=null;events.visibilitychange();
+    if(scenario==="early"){assert(p.closed);continue;}
+    assert(!p.closed);assert.deepEqual(p.posted,["current","bound"]);
+    if(scenario==="remove")frame.isConnected=false;
+    if(scenario==="route")location.href=parent+"/other";
+    if(scenario==="pagehide")events.pagehide();else events.popstate();
+    assert(p.closed);
   }
 });
