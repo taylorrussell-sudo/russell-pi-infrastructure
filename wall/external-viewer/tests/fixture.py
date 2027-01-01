@@ -1,5 +1,6 @@
 """Disposable r05 interface double. Contains no installed code or identity."""
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,7 +20,6 @@ if 0 < length <= 384:
     raw = sys.stdin.buffer.read(length)
     if len(raw) != length:
         sys.exit(1)
-    # WW-LAPSE: reviewed first raw frame
     if raw != b'{"op":"fixture"}':
         sys.exit(1)
     reply = b'{"legacy":true}'
@@ -36,7 +36,7 @@ def source(root):
                     key=base64.b64encode(public).decode(), permissions=["nativeMessaging"],
                     background={"service_worker":"worker.js"},
                     content_scripts=[dict(matches=["http://127.0.0.1/*"], all_frames=True,
-                                          run_at="document_start", js=["legacy.js"])])
+                                          run_at="document_start", js=["legacy.js","second.js"])])
     (base/"manifest.json").write_text(json.dumps(manifest))
     (base/"worker.js").write_text("// Legacy worker stand-in\n")
     (base/"legacy.js").write_text("""
@@ -48,17 +48,32 @@ def source(root):
       }, true);
     """)
     (base/"host").write_text(HOST_SOURCE)
+    (base/"second.js").write_text("// Synthetic legacy helper")
+    (base/"launcher").write_text("fixture")
+    (base/"host").chmod(0o700)
     registration = dict(name=HOST, description="Synthetic", type="stdio",
-                        path=str(root/"candidate/native/host"),
+                        path=str(base/"host"),
                         allowed_origins=[bind.identity(manifest["key"])])
-    return base, registration
+    (base/(HOST+".json")).write_text(json.dumps(registration))
+    paths = dict(zip(bind.ROLES, [base/name for name in
+        ("launcher","manifest.json","worker.js","legacy.js","second.js","host",HOST+".json")]))
+    return dict(paths={k:str(p) for k,p in paths.items()},
+                sha256={k:hashlib.sha256(p.read_bytes()).hexdigest() for k,p in paths.items()},
+                origin=registration["allowed_origins"][0], host_name=HOST,
+                parent=PARENT, child="https://edge.example/mountain/")
 
 
 def assemble(root, child):
-    base, reg = source(root)
-    out = root/"candidate"
-    bind.bind(base, reg, base/"host", PARENT, child, out)
-    (out/"extension/legacy.js").write_bytes((base/"legacy.js").read_bytes())
+    receipt = source(root)
+    receipt["child"] = child
+    base = root/"bundle"
+    bind.bind(receipt,root/"stage")
+    out = root/"stage/candidate"
+    for name in ("legacy.js","second.js"):
+        (out/"extension"/name).write_bytes((base/name).read_bytes())
+    reg = json.loads((base/(HOST+".json")).read_bytes())
+    # A test-only registration in the disposable profile points to the test stage.
+    reg["path"] = str(out/"native/host")
     profile = root/"profile"
     (profile/"NativeMessagingHosts").mkdir(parents=True)
     (profile/"NativeMessagingHosts"/(HOST+".json")).write_text(json.dumps(reg))

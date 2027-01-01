@@ -1,4 +1,7 @@
+import hashlib
 import io
+import shutil
+import time
 import json
 import os
 from pathlib import Path
@@ -48,16 +51,68 @@ class Host(unittest.TestCase):
     def test_build_gates(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            base, reg = source(root)
-            for invalid in (dict(reg, allowed_origins=[]), dict(reg, type="other"), dict(reg, name="*")):
+            receipt = source(root)
+            for bad in (dict(receipt,origin="wrong"),dict(receipt,host_name="*"),
+                        dict(receipt,parent=PARENT+"?"),dict(receipt,child="file:///x")):
                 with self.assertRaises(ValueError):
-                    bind.bind(base, invalid, base/"host", PARENT, CHILD, root/"out")
-            for parent, child in ((PARENT+"?", CHILD), (PARENT, "file:///x"), (PARENT, CHILD+"?x")):
+                    bind.bind(bad, root/"out")
+            for role in bind.ROLES:
+                wrong = dict(receipt["sha256"])
+                wrong[role] = "0"*64
                 with self.assertRaises(ValueError):
-                    bind.bind(base, reg, base/"host", parent, child, root/"out")
-            (base/"host").write_text("#!/usr/bin/python3\n")
+                    bind.bind(dict(receipt,sha256=wrong), root/"out")
+            reg = Path(receipt["paths"]["registration"])
+            reg.write_text(json.dumps(dict(json.loads(reg.read_bytes()),allowed_origins=[])))
+            receipt["sha256"]["registration"] = hashlib.sha256(reg.read_bytes()).hexdigest()
             with self.assertRaises(ValueError):
-                bind.bind(base, reg, base/"host", PARENT, CHILD, root/"out")
+                bind.inspect(receipt)
+            self.assertFalse((root/"out").exists())
+
+    def test_pristine_stage_and_exact_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            receipt = source(root)
+            base = root/"bundle"
+            before = {p.name:(p.read_bytes(),p.stat().st_mode) for p in base.iterdir()}
+            self.assertNotIn(b"WW-LAPSE",before["host"][0])
+            for name in ("stage","again"):
+                bind.bind(receipt,root/name)
+            def inventory(directory):
+                return {p.relative_to(directory):(p.read_bytes(),p.stat().st_mode)
+                        for p in directory.rglob("*") if p.is_file()}
+            self.assertEqual(inventory(root/"stage"), inventory(root/"again"))
+            self.assertEqual((root/"stage/candidate/native/ww_r05").read_bytes(),before["host"][0])
+            # Simulate the entire replacement and reversal in a disposable copy.
+            live = root/"clean"
+            shutil.copytree(base,live)
+            for stage in ("candidate","rollback"):
+                for p in (root/"stage"/stage).glob("*/*"):
+                    shutil.copy2(p, live/p.name)
+                if stage=="candidate":
+                    self.assertEqual(json.loads((live/"manifest.json").read_bytes())["version"],"0.6.0")
+                    for new in (*bind.ADDED,"ww-content.js"):
+                        (live/new).unlink()
+            after = {p.name:(p.read_bytes(),p.stat().st_mode) for p in live.iterdir()}
+            self.assertEqual(before,after)
+            self.assertEqual(subprocess.check_output([live/"host",receipt["origin"]],
+                             input=packet(b'{"op":"fixture"}')),packet(b'{"legacy":true}'))
+
+    def test_fragmented_legacy_and_tamper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out,reg = assemble(Path(tmp),CHILD)
+            cmd = [reg["path"],reg["allowed_origins"][0]]
+            message = packet(b'{"op":"fixture"}')
+            with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as proc:
+                proc.stdin.write(message[:2])
+                proc.stdin.flush()
+                time.sleep(.08)
+                proc.stdin.write(message[2:])
+                proc.stdin.flush()
+                self.assertEqual(view.receive(proc.stdout),{"legacy":True})
+            (out/"native/ww_r05").write_text("#!/usr/bin/python3\nprint(42)")
+            result = subprocess.run(cmd,input=message,capture_output=True)
+            self.assertEqual(result.stdout,b"")
+            self.assertNotEqual(result.returncode,0)
 
     def test_overlay_and_exclusive_session(self):
         with tempfile.TemporaryDirectory() as tmp:
