@@ -1,10 +1,12 @@
-# WW-12B.2a · five exact destinations for r05
+# WW-12B.2c · five exact destinations for the r05 Chromium guest
 
-**Scope changed 1 January 2027.** Use the installed wall guest Chromium viewer for the five official Whitewater time-lapse links. Leave the existing gesture and sender checks, guest launcher, session separation, browser playback, Close and return path intact. No other runtime change. The earlier dedicated player is withdrawn. Its published history ends at [d700b36](https://github.com/taylorrussell-sudo/russell-pi-infrastructure/commit/d700b3644a7ebf6f53648f6cd0e859b71b2eccab). Do not install from those commits.
+[PR #13](https://github.com/taylorrussell-sudo/russell-pi-infrastructure/pull/13) · [Dated handoff and tests](HANDOFF-2027-01-01.md) · [Offline utility](r05.py)
+
+The wall should open the selected GIF as an ordinary top-level destination in its existing guest window. Chromium plays the animation. Closing that guest should uncover the same Mountain dashboard. This change has **no installed helper, player, new permission, dependency or service**. The dedicated player was withdrawn at `f00c82b`. Do not install earlier development commits.
 
 ## Proposed authorization delta
 
-Add exactly these **original, unnormalized strings** to each existing destination membership check that independently blocks them. No change for a layer that already accepts them or only checks origin, sender or gesture.
+Insert the following five complete strings once each into the three existing authorization collections **only if all three gates match**. Keep every old entry and every other byte. No domain, directory, extension or prefix grant. Exclude Highway 6. No alternate spelling, port (including explicit 443), user information, query or fragment.
 
 | Camera | HTTPS literal |
 |---|---|
@@ -14,51 +16,54 @@ Add exactly these **original, unnormalized strings** to each existing destinatio
 | Glory | `https://webcams.skiwhitewater.com/webcams/time-lapse/glory.gif` |
 | Snow Plot | `https://webcams.skiwhitewater.com/webcams/time-lapse/weatherstick.gif` |
 
-Keep Highway 6 excluded. No pattern, directory, host grant, URL conversion or added permission. Preserve every earlier decision outside these five. No version bump or manifest, registration, profile, launcher, HA, mobile, Mountain or backup change.
+The owner’s WW-12B.2b check passed all six original fingerprints. The wall’s native iframe uses a different route from the phone’s confirmation flow. Three installed components contain all five stills and no explicit GIFs. This makes a destination denial likely. Line numbers and absent literals alone cannot identify the first rejection or exclude generated rules.
 
-## Installation status
+| File identified by verified role | Owner observations in pristine r05 | What the stager requires |
+|---|---|---|
+| Worker | 22 lines, Set at 1, authorization at 8–13, native send at 17 | Unique literal Set used by exact membership, denial and the same URL forwarded to the native message |
+| First pinned content script | 35 lines, Set at 4, authorization at 16–28, trusted check at 28 | Raw href attribute, trusted-event denial, exact Set membership controlling the message and unchanged URL field |
+| Registered Python executable | 158 lines, camera entries at 13, membership at 58–59, decision at 118 | Literal collection, positive membership in a predicate, negative decision on the original message URL and later use of that binding |
+| Second pinned content script | 41 lines, no camera literals | Verify, never stage |
+| Launcher and manifest | Verified launcher and keyed MV3 0.5.0 extension | Verify, never stage |
 
-The [pinned research](https://github.com/taylorrussell-sudo/russell-pi-infrastructure/tree/966e746747bcafd9444a3fcba00998a34eca66d3/research/ww-12b-wall-timelapse) and owner diagnostics establish a separate wall path. The loopback card uses a native Mountain iframe. The existing mobile confirmation takes another route. Successful stills and phone playback do not test guest navigation. The likely cause is an r05 authorization gate. The rejection owner and whether its rule is a literal table, a generated path or a predicate remain unknown. The owner verified a keyed 0.5.0 MV3 extension, two content scripts, worker, one registered host, guest launch and JPG support. A missing GIF literal does not exclude dynamic matching.
+The first and second content roles follow the approved hashes, independent of manifest order. Leave the extension version, key, native registration, caller and frame checks, launcher, guest arguments, storage, Close control, authentication, HA, Mountain, mobile and backups untouched. No custom retrieval or media retention.
 
-No pristine installed r05 source was found in the searched infrastructure refs, releases or related historical material. The fingerprints identify private files but do not reveal their contents. The r05 rule locations must be confirmed privately before a production patch is eligible. No production change is included here.
+## One private staging run
 
-Initial destination authorization does not control redirects or subsequent navigation. The diagnostics did not establish guest-side pre-request enforcement. This proposal preserves all existing restrictions, makes no stronger claim and adds no mechanism for following redirects. An unexpected redirect is a stop for owner review. The existing denial stays in place until approval.
+The only outstanding input is the result of this run against the approved originals. **No installation or browser restart.** Use a trusted local, non-root account with permission to read the six original files. Use a fresh, user-owned mode 0700 scratch directory outside Git, browser profiles, installed directories and synced folders. Place the supplied private `ww12b-r05-2c.py` there. Its only difference from the reviewed public script is the six original SHA-256 values in `PINS`. Never repin from the files being checked.
 
-## One remaining input · r05 rule locations
+In that directory prepare a private mode 0600 text file `paths.txt` with three lines, in order, each an absolute canonical file path, without quotes or labels.
 
-Use the separately supplied private copy of [r05.py](r05.py) with the six original fingerprints already filled in. The public copy contains no private fingerprints. On an authorized local terminal, from the directory containing the private copy, the **read-only** command is
+1. Existing wall launcher.
+2. Loaded extension manifest.
+3. Executable named by the verified native registration.
+
+Run once from that directory. No prompts, role arguments, network access, browser execution or installed script execution.
 
 ```sh
-python3 -IBS ww12b-r05.py inspect
+python3 -IBS ww12b-r05-2c.py stage < paths.txt
 ```
 
-Enter the absolute launcher, extension manifest and registered host file paths at the three hidden prompts. Use the verified original files in trusted locations. This check needs no sudo, browser launch, registration change, profile data or network. It reads the three declared scripts only after verifying the manifest. It checks the six SHA-256 values, MV3 0.5.0, native messaging, key presence, regular files, owner, restrictive write permissions and host mode 0700. It rejects drift, links and ambiguous role mapping. It executes no installed code. The earlier owner verification of loaded identity and the sole native registration still applies.
+For a build from public source use `r05.py` in the same invocation and append a fourth input line pointing to the independent private JSON receipt. Its keys are `launcher`, `manifest`, `worker`, `content1`, `content2` and `host`, each mapped to the approved lowercase SHA-256. Use only one variant. Keep all input files and staged bytes private.
 
-The public version accepts the same command with the filename `r05.py`. It first prompts for the absolute path to a private JSON object mapping `launcher`, `manifest`, `worker`, `content1`, `content2` and `host` to the independently approved SHA-256 strings. Never generate the expected hashes from the files under test. The private copy differs only in the value of `PINS`.
-
-Review the fixed-label report locally. `content1` and `content2` correspond to the first and second owner fingerprints, regardless of manifest order. `table_lines` identifies possible all-literal collections containing each of the five official JPG URLs once. `hints` locates the first 20 matching lines per category. `nearby_ops` summarizes operators near camera references with a fixed vocabulary. These are structural hints, including possible comment matches. No source, variable names, paths, IDs, credentials or fingerprints are emitted.
-
-**Return just the reviewed report and the decision for each blocking role.** Check privately that the named table authorizes exact strings in the existing external destination flow. Confirm the original attribute survives unchanged to that check. A comparison only after `.href`, URL parsing, decoding or trimming can accept altered spellings such as explicit default ports. If the rule is generated, path-only, normalized, in another file or unclear, leave it unchanged. Include only a short manually anonymized predicate for that role, identifying the raw input, transformation order, comparison and outcome. Use reserved example names for anything private. Do not share files or browser data. This one rule review determines the exact write set. Fingerprints and pattern hits cannot establish semantics.
-
-## File scope and operator procedure
-
-| Installed role | Permitted change after private review |
+| Exit | Action |
 |---|---|
-| Declared worker | Five new strings only if its existing exact destination table denies them |
-| Registered native executable | Same five strings only if it independently denies them. Preserve its launch and caller checks |
-| Each of the two declared content scripts | Leave alone unless it independently checks such a table. Rejection text alone is insufficient |
-| Everything else | Unchanged, including the keyed manifest at 0.5.0, native registration, guest command, profile, return control, Calendar, HA 0.3.2 and Mountain |
+| 0 | Review the six files under the newly created `ww12b-stage/` privately. Expect `worker`, `content1` and `host` with suffixes `.original` and `.candidate`. Check each diff for one insertion of five comma-separated strings. Retain the status report for review. No activation. |
+| 2 | No candidates written. The same JSON report gives the unmatched roles and a bounded structural outline of their decision lines. Only share the reviewed JSON. It replaces strings and numbers with `literal`, anonymizes names as `v1`, `v2`, etc. and preserves selected operation labels. No further general inspection is needed. |
+| 1 or interruption | Stop. Check inputs, ownership, modes, fingerprints and scratch privately. Never use partial output, reuse an old stage or override a failed gate. |
 
-1. **Stage privately, never in place.** After identifying the exact raw membership gates, the optional command below takes a fresh private output directory followed by one or more reviewed `role:line` arguments. Supply only necessary roles. These variables are placeholders, not inferred production locations.
+The tool rejects links, role drift, unsafe file modes and a host other than mode 0700. It resolves the declared scripts from the verified manifest. JavaScript recognition covers a direct negative guard or a named positive helper feeding a negative guard. It requires a direct `url` message field and the raw anchor attribute. Parsed `.href` can silently erase an explicit port. The Python AST check handles literal sets, tuples and lists, including annotations and standard collection wrappers. It verifies the proposed tree differs by exactly five constants. Mappings with unknown values, transformations, ambiguous consumers and unsupported syntax stop staging. No manual line-number bypass.
 
-   ```sh
-   python3 -IBS ww12b-r05.py stage "$NEW_PRIVATE_DIRECTORY" "$REVIEWED_ROLE_AND_LINE"
-   ```
+These checks cover a narrow set of source forms. They cannot prove the complete behavior of arbitrary code. The actual expressions remain private. A successful stage still needs private review of raw input, all earlier and later checks, guest launch and return. If any gate is unnecessary or already accepts these destinations, stop and narrow the patch. Do not substitute a synthetic file or change any control to get a match.
 
-   It rechecks all six originals and prepares only `ROLE.original` and `ROLE.candidate`. It supports simple JS const arrays or sets and Python 3 list, tuple or set assignments. It appends the five literal entries without reordering the old entries. It cannot establish which table is authoritative. Use it only on reviewed membership tables, never indexes, display lists, patterns or prefix checks. Reject any partial stage, ambiguous table, dynamic rule or failed check. No general URL input or runtime helper.
-2. **Verify and recover.** Compare the private diff. Only five strings and separators per necessary gate may differ. Verify syntax, raw negatives, existing destinations and the actual guest/return flow on a disposable offline replica. Check current encrypted System coverage and targeted clean restore for the exact affected files and matched launcher, manifest, scripts, sole registration and host. Verify ownership, modes, ACLs and hashes. Historical r05 evidence is insufficient. No new deployed path, profile backup or recovery utility. Keep private staging and browser credentials outside Git. No retention or schedule change.
-3. **Only after separate approval.** Close the owned guest. Stop the dedicated kiosk for coordinated replacement. Replace only the verified files at the original paths by same-filesystem atomic rename with original ownership, modes and extended metadata. Verify hashes, registration and ID. Relaunch only the dedicated kiosk if extension files changed. A host-only update takes effect on the next fresh native process. No HA, Mountain or OS restart.
-4. **Accept or reverse.** With separately authorized physical viewing, tap each camera from Overview, Webcams and enlarged mode. Verify one guest, animation, existing Close, same camera, scroll, dialog and session. Verify Highway 6 has no time-lapse, old denials, still links, Calendar weather, Avalanche, fallback, manual exit/relaunch and mobile confirmation. Stop on unexpected navigation, redirect, auth, playback or return failure. Verify the next stable encrypted System checkpoint and targeted restore of the accepted set.
-5. **Rollback.** Stop launches and the dedicated kiosk, restore each exact original with its saved metadata, verify all six pins and sole caller, then relaunch and confirm previous GIF denial and accepted links. Preserve current HA sessions, dashboard, profile and other services. File restoration alone does not prove functional or full-system recovery.
+## Later installation and recovery
 
-[Results and dated handoff](HANDOFF-2027-01-01.md)
+These steps require separate approval. Keep the existing denial until review and acceptance gates are met.
+
+1. **Reconcile privately.** Map the staged roles to the active unpacked extension and authorized executable. Check the sole native origin, transport, host target, keyed identity and launcher against the existing record. Stop on managed or signed packaging requiring another update mechanism. Verify each original against its independent pin and compare candidate bytes, syntax and exact destination decisions on an offline disposable replica. Record the original and candidate hashes, owner/group, modes, ACLs and extended attributes privately.
+2. **Prove recovery first.** Verify a stable encrypted System checkpoint by exact snapshot and member for the installed extension, manifest, launcher, native registration, executable and return mechanism. Restore the original set to a clean private destination and compare bytes and metadata. Historical r05 evidence and scratch originals alone are insufficient. Missing coverage blocks installation. Preserve existing paired HA recovery, profile and credential exclusions, schedules and retention. There are no new deployed paths. Keep the offline tool, receipt and scratch outside the deployment.
+3. **Install only after authorization.** Close the owned guest and stop the dedicated kiosk. Recheck the originals for drift. Replace only the three confirmed files at the original paths using same-filesystem atomic replacement per file, retaining original metadata and host 0700. Verify the complete set before relaunching just the dedicated kiosk once. The next native invocation loads the host. On any partial failure restore all three before restart. No desktop Chromium, OS, HA or Mountain restart.
+4. **Accept physically under separate approval.** Test each camera from Overview, Webcams and enlargement. Confirm one trusted tap opens one isolated guest, animation, existing Close, and the same signed-in camera, scroll and dialog on return. Check repeat taps, offline failure and return. Exercise the five JPGs, Calendar weather, Avalanche, ordinary denials, Highway 6 exclusion, fallback, manual exit/relaunch and phone confirmation. Initial URL membership cannot enforce redirects, downloads or later navigation. Existing guest containment remains unverified and unchanged. Stop for owner review on unexpected behavior. No live provider tests were performed here.
+5. **Reverse or finalize.** For any failure, stop launches, close the owned guest and stop the dedicated kiosk. Restore the three exact originals with saved metadata from verified rollback material. Recheck all six approved hashes, identity and registration. Relaunch only the dedicated kiosk and verify the old denial, previous links, return and session. For acceptance verify a new stable encrypted checkpoint and targeted clean restore against candidate identities. Exact file restoration, functional recovery and complete system recovery require separate evidence.
+
+[Original research](https://github.com/taylorrussell-sudo/russell-pi-infrastructure/tree/966e746747bcafd9444a3fcba00998a34eca66d3/research/ww-12b-wall-timelapse) · [Existing recovery guidance](../../docs/wd-00/backup-impact.md)
