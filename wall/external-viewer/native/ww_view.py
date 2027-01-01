@@ -1,4 +1,5 @@
 """External Viewer 0.6.0. One native messaging port owns one top-level window."""
+from contextlib import suppress
 import fcntl
 import json
 import os
@@ -27,11 +28,19 @@ def unique(pairs):
     return dict(pairs)
 
 
+def read_exact(stream, count):
+    data = bytearray()
+    while len(data) < count:
+        chunk = stream.read(count-len(data))
+        require(chunk)
+        data.extend(chunk)
+    return bytes(data)
+
+
 def receive(stream):
-    length, = struct.unpack("=I", stream.read(4))
+    length, = struct.unpack("=I", read_exact(stream, 4))
     require(0 < length <= 384)
-    raw = stream.read(length)
-    require(len(raw) == length)
+    raw = read_exact(stream, length)
     return json.loads(raw.decode("ascii"), object_pairs_hook=unique)
 
 
@@ -158,6 +167,9 @@ class Window:
             proc, self.decoder = self.decoder, None
             proc.kill()
             proc.wait(timeout=1)
+            for stream in (proc.stdin, proc.stdout):
+                with suppress(OSError):
+                    stream.close()
 
     def close(self, state="closed"):
         if self.done:

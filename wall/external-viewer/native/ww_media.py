@@ -5,6 +5,7 @@ import re
 import socket
 import ssl
 import struct
+import threading
 
 HOST = "webcams.skiwhitewater.com"
 CAMERAS = {
@@ -32,6 +33,16 @@ def check_address(address):
 
 
 class Direct(http.client.HTTPSConnection):
+    def expire(self):
+        # Socket timeout alone cannot bound a trickling response.
+        self.expired.set()
+        sock = getattr(self, "transport", None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
     def connect(self):
         # Resolve once. No proxy, fallback connect, second lookup or redirect handler.
         require(self.host == HOST and self.port == 443 and self.sock is None)
@@ -41,10 +52,16 @@ class Direct(http.client.HTTPSConnection):
             require(family in (socket.AF_INET, socket.AF_INET6) and addr[1] == 443)
             check_address(addr[0])
         family, kind, proto, _, addr = answers[0]
+        require(not self.expired.is_set())
         with socket.socket(family, kind, proto) as sock:
+            self.transport = sock
             sock.settimeout(self.timeout)
             sock.connect(addr)
-            self.sock = self._context.wrap_socket(sock, server_hostname=HOST)
+            require(not self.expired.is_set())
+            self.sock = self._context.wrap_socket(sock, server_hostname=HOST, do_handshake_on_connect=False)
+            self.transport = self.sock
+            require(not self.expired.is_set())
+            self.sock.do_handshake()
 
 
 def download(key, url):
@@ -52,6 +69,10 @@ def download(key, url):
     context = ssl.create_default_context()
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     connection = Direct(HOST, timeout=6, context=context)
+    connection.expired = threading.Event()
+    deadline = threading.Timer(10, connection.expire)
+    deadline.daemon = True
+    deadline.start()
     try:
         connection.request("GET", DESTINATIONS[key].removeprefix("https://" + HOST),
                            headers={"Accept": "image/gif", "Connection": "close",
@@ -69,9 +90,10 @@ def download(key, url):
             size = int(lengths[0])
             require(32 <= size <= MAX_BYTES)
             data = response.read()
-            require(len(data) == size)
+            require(len(data) == size and not connection.expired.is_set())
             return data
     finally:
+        deadline.cancel()
         connection.close()
 
 

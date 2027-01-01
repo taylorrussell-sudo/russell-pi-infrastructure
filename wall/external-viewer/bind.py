@@ -61,6 +61,9 @@ def bind(bundle, registration, approved_host, parent, child, out):
     source = source.replace(MARKER, hook.replace("\n", "\n"+indent[1]))
     compile(source, "host", "exec")
     manifest["version"] = "0.6.0"
+    legacy = (bundle/worker).read_text()
+    check(legacy.startswith(('"use strict";', "'use strict';")) or "use strict" not in legacy)
+    directive = '"use strict";\n' if "use strict" in legacy else ""
     for group in groups:
         group["js"].insert(0, "ww-content.js")
 
@@ -72,7 +75,7 @@ def bind(bundle, registration, approved_host, parent, child, out):
     files = {
         "extension/manifest.json": json.dumps(manifest, indent=2)+"\n",
         "extension/ww-content.js": script("content.js"),
-        "extension/"+worker: '"use strict";\n'+script("worker.js")+"\n"+(bundle/worker).read_text(),
+        "extension/"+worker: directive+script("worker.js")+"\n"+legacy,
         "native/host": source,
     }
     for name in ("ww_view.py", "ww_media.py", "ww_decode.py"):
