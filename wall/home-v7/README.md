@@ -1,8 +1,20 @@
 # Russell Wall Home v7 · WD-08B
 
-**Ready for synthetic review. Production bindings are incomplete.** The
-[approved B.1 specification](DESIGN.md), [development handoff](HANDOFF-2027-01-01.md)
-and [migration, recovery and one read-only extraction](RECOVERY.md) belong together.
+**WD-08B.3 · Ready for independent review. Installation requires private
+source qualification.** [Frozen design](DESIGN.md) · [Implementation handoff](WD-08B.3-2027-01-01.md) ·
+[Owner preflight, installation, rollback and recovery](RECOVERY.md)
+
+### Production adapter with synthetic bindings
+
+The following captures use the actual entry and migrated Home card. Sauna
+is absent. The original image has no verified local reference here.
+
+| Layout | Dark | Light |
+|---|---|---|
+| Wall | [1920×1080](evidence/bound-1920-dark.png) | [1920×1080](evidence/bound-1920-light.png) |
+| Phone | [430×932](evidence/bound-430-dark.png) | [430×932](evidence/bound-430-light.png) |
+
+### Original Concept B.1 fixtures
 
 [![Wall, heating](evidence/wall-dark.png)](evidence/wall-dark.png)
 
@@ -27,7 +39,7 @@ browser profile. Never install index.html or preview.js in HA.
 
 * Set `sauna` to off, heating, reached, unavailable, fault, unconfigured or hidden.
   Add `safe` for 47/34 px top/bottom simulation. Omit `theme` to use the
-  fixture's saved browser preference. Production schedule defaults are unknown.
+  fixture's saved browser preference. The owner confirmed the existing 07:00–19:00 default.
 * Tap Christmas Lights to manage its group. Other tile bodies toggle.
   The separate dots open simulated brightness. Tap Climate for a simulated mode selector. The thermostat
   buttons use model limits. Confirmation, Warm cabin and Frost trial record
@@ -51,34 +63,28 @@ The host theme authority remains responsible for secure distribution.
 Both elements subscribe to the existing effectiveTheme reader. Music, Spotify
 and Chores retain their content components and internal styling.
 
-The following names are **local UI contracts**. No HA service name, device
-identifier, script payload, schedule storage key or bridge writer is assumed.
-A future reviewed adapter imports `installAdapter` from the same exact module
-URL once, before mounting. Never place private mappings or secrets in public
-static resources. Obtain authorized inputs through the existing authenticated
-card configuration and HA session. Only register one entry module to avoid
-duplicate custom element definitions.
+[production-v7.js](frontend/production-v7.js) registers the per-card
+adapter factory with installAdapter. Register only this entry. It imports
+the versioned layout. No raw IDs, credentials or private configuration
+belong under www. The private role map travels in the existing authenticated
+dashboard configuration. The factory validates the local contract and
+provides read, intent, preferences and save. Only the existing HA session
+can handle services and the existing authority handles local display writes.
+Do not install the preview adapter or test fixtures.
 
-* `read(hass)` returns a small JSON-compatible projection in the shape shown
-  in [preview.js](preview.js). It must be pure, fast and fail closed. Resolve
-  units, quality, permissions, absence and conflicts before display. Mark
-  stale flags explicitly, omit unknown values and omit sauna until commissioned.
-  `art` accepts only a simple local /local/ PNG, JPG or WebP path. Omit it
-  without approved, publication-safe art. Device keys are UI slots.
-* `intent(id, target, hass)` handles only verified and authorized tap intents.
-  Keep info-string management-only. Separate toggle-* from info-*. Forward climate to existing detail UI and
-  minus/plus to a freshly revalidated absolute setpoint. Supply min, max,
-  step and adjustable only when verified. Route confirm to the unchanged
-  departure routine. Warm and frost retain their existing checks and any
-  additional confirmations. Never dispatch during read, resume or navigation.
-  Reject unrecognized, stale, unavailable, unauthorized and mismatched actions.
-* `preferences()` projects mode and light/dark start strings (HH:MM).
-  `save(value)` maps changes or null for reset to the verified existing writer.
-  Auto resolution and persistence stay with that authority. Browser fixtures
-  are isolated and must never overwrite the installed authority.
-* Without the adapter the resource shows unavailable data, disables device
-  buttons, hides sauna and supplies no simulated measurements. Review the
-  missing contract before considering any installation.
+For the complete verification, also run these from this directory.
+
+```bash
+sha256sum -c SHA256SUMS
+python3 -B -m unittest -v test_migration
+python3 -B integration.py
+ENGINE=webkit python3 -B integration.py
+```
+
+Use `python3 -B integration.py --capture` for the four new screenshots.
+The fixtures deliberately use an unrelated alias mapping, simulated HA
+services, an isolated theme double and intercepted routes. No native HA
+app, authentication, device or cloud service is required.
 
 Additional browser checks show the [1366×768 desktop](evidence/layout-1366.png),
 [1024×768 desktop](evidence/layout-1024.png), [844×390 landscape initial viewport](evidence/layout-844.png)

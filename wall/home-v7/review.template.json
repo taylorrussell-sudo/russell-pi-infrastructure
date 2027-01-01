@@ -1,0 +1,51 @@
+{
+  "source_sha256": "95e54473ef0d9c60783f9ae4e571cd542b6aa6271c5e56109163d3ba4ec3d97b",
+  "roles": {
+    "desk": null,
+    "patio": null,
+    "fan": null,
+    "tree": null,
+    "spark": null,
+    "weather": null,
+    "climate": null,
+    "battery": null,
+    "range": null,
+    "power": null,
+    "link": null,
+    "charger": null,
+    "radon": null,
+    "christmas": null,
+    "warm": null,
+    "frost": null,
+    "departure": null,
+    "indoor": null
+  },
+  "actions": {
+    "desk": null,
+    "patio": null,
+    "fan": null,
+    "tree": null,
+    "spark": null,
+    "members": null,
+    "christmas": null,
+    "warm": null,
+    "frost": null,
+    "departure": null
+  },
+  "members": [],
+  "group": null,
+  "details": null,
+  "confirm": [
+    "departure"
+  ],
+  "theme": null,
+  "link": null,
+  "positive": null,
+  "states": {},
+  "age": {
+    "vehicle": null,
+    "charger": null
+  },
+  "artwork": null,
+  "reviewed": []
+}

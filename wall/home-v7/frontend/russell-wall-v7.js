@@ -118,7 +118,7 @@ function watchTheme(card) {
 // Preserve only the two known bare kiosk flags across dashboard navigation.
 function dockURL(path) {
   const query = new URLSearchParams(location.search);
-  const flags = ["kiosk", "cache"].filter(key => query.get(key) === "");
+  const flags = ["kiosk", "cache"].filter((key) => query.get(key) === "");
   return flags.length ? path + "?" + flags.join("&") : path;
 }
 
@@ -151,13 +151,38 @@ class Wall extends HTMLElement {
   }
   boundFrame() {
     const child = this.child;
-    if (!child?.matches("russell-wall-calendar,russell-wall-whitewater")) return;
+    if (!child?.matches("russell-wall-calendar,russell-wall-whitewater"))
+      return;
     const root = child.shadowRoot;
-    if (!root) return;
+    if (!root) {
+      if (!customElements.get(child.localName))
+        customElements.whenDefined(child.localName).then(() => {
+          if (this.isConnected && this.child === child) this.boundFrame();
+        });
+      return;
+    }
     if (!root.adoptedStyleSheets.includes(frameBounds))
       root.adoptedStyleSheets = [...root.adoptedStyleSheets, frameBounds];
+    // Whitewater delegates the native loopback view to HA in its light DOM.
+    // Use the documented panel layout property without rewriting kiosk_card.
+    let nativeObserver;
+    if (
+      child.matches("russell-wall-whitewater") &&
+      location.origin === "http://127.0.0.1:8123"
+    ) {
+      const fitNative = () => {
+        const frame = child.querySelector(":scope > hui-iframe-card");
+        if (frame) frame.layout = "panel";
+      };
+      nativeObserver = new MutationObserver(fitNative);
+      nativeObserver.observe(child, { childList: true });
+      fitNative();
+    }
     this.releaseBounds = () => {
-      root.adoptedStyleSheets = root.adoptedStyleSheets.filter(s => s !== frameBounds);
+      nativeObserver?.disconnect();
+      root.adoptedStyleSheets = root.adoptedStyleSheets.filter(
+        (s) => s !== frameBounds,
+      );
     };
   }
   setConfig({ routes, card }) {
@@ -196,6 +221,11 @@ class Wall extends HTMLElement {
   }
   main > :is(russell-wall-calendar, russell-wall-whitewater) {
     height: 100%;
+  }
+  main > hui-iframe-card, main > russell-wall-whitewater > hui-iframe-card {
+    display:block;
+    height:100%;
+    max-height:100%;
   }
   nav {
     display: flex;
@@ -245,6 +275,7 @@ class Wall extends HTMLElement {
   }
 </style><div class="shell"><main></main><nav aria-label="Wall">${labels.map((name, i) => `<a href="${dockURL(routes[i])}">${icon(name)}${name}</a>`).join("")}</nav></div>`;
     this.child = helpers.createCardElement(card);
+    if (this.child.matches("hui-iframe-card")) this.child.layout = "panel";
     if (this.current) this.child.hass = this.current;
     this.shadowRoot.querySelector("main").append(this.child);
     if (this.isConnected) this.boundFrame();
@@ -310,21 +341,27 @@ function button(id, label, content, enabled = true, css = "") {
 }
 function tile([key, name], state) {
   const known = typeof state?.on === "boolean" && !state.stale;
-  const status = known
-    ? state.on
-      ? "On" +
-        (Number.isFinite(state.percent) ? " · " + state.percent + "%" : "")
-      : "Off"
-    : state?.stale
-      ? "Stale"
-      : "Unavailable";
+  const status = state?.partial
+    ? "Partial"
+    : known
+      ? state.on
+        ? "On" +
+          (Number.isFinite(state.percent) ? " · " + state.percent + "%" : "")
+        : "Off"
+      : state?.stale
+        ? "Stale"
+        : "Unavailable";
   if (key === "string") {
     const manage = !!state?.details && known;
     const hint = manage ? " · Manage" : "";
     return `<div class="tile ${known && state.on ? "on" : ""}">
-      ${button("info-string", name + " " + status + hint,
+      ${button(
+        "info-string",
+        name + " " + status + hint,
         icon(key) + `<span>${name}<small>${status}${hint}</small></span>`,
-        manage, "toggle")}</div>`;
+        manage,
+        "toggle",
+      )}</div>`;
   }
   return `<div class="tile ${known && state.on ? "on" : ""}">
  ${button("toggle-" + key, name + " " + status, icon(key) + `<span>${name}<small>${status}</small></span>`, known, "toggle")}
@@ -443,11 +480,13 @@ class Home extends HTMLElement {
     });
     this.shadowRoot.addEventListener("click", (e) => {
       const el = e.target.closest("button");
-      if (el && !el.disabled) this.clickAction(el.dataset.action);
+      if (el && !el.disabled && e.isTrusted)
+        this.clickAction(el.dataset.action);
     });
     this.refresh = () => {
       clearTimeout(this.timer);
-      if (document.hidden && this.panel === "departure") this.dialog.close();
+      if (document.hidden && ["departure", "group"].includes(this.panel))
+        this.dialog.close();
       if (!this.isConnected || document.hidden) return;
       watchTheme(this);
       this.toggleAttribute(
@@ -459,8 +498,29 @@ class Home extends HTMLElement {
       this.timer = setTimeout(this.refresh, 60000 - (Date.now() % 60000));
     };
   }
-  setConfig() {}
+  setConfig(config) {
+    this.dialog.close();
+    this.binding = undefined;
+    if (this.isConnected) this.update();
+    if (typeof adapter === "function")
+      this.binding = adapter(config.bindings, this);
+    this.snapshot = null;
+    if (this.isConnected) this.update();
+  }
+  get adapter() {
+    return typeof adapter === "function" ? this.binding : adapter;
+  }
+  listen() {
+    const next = this.current?.connection;
+    if (next === this.channel) return;
+    this.channel?.removeEventListener?.("disconnected", this.refresh);
+    this.channel?.removeEventListener?.("ready", this.refresh);
+    this.channel = next;
+    next?.addEventListener?.("disconnected", this.refresh);
+    next?.addEventListener?.("ready", this.refresh);
+  }
   connectedCallback() {
+    this.listen();
     watchTheme(this);
     document.addEventListener("visibilitychange", this.refresh);
     window.addEventListener("pageshow", this.refresh);
@@ -468,6 +528,9 @@ class Home extends HTMLElement {
   }
   disconnectedCallback() {
     this.dialog.close();
+    this.channel?.removeEventListener?.("disconnected", this.refresh);
+    this.channel?.removeEventListener?.("ready", this.refresh);
+    this.channel = null;
     clearTimeout(this.timer);
     this.stop?.();
     this.stop = this.authority = null;
@@ -476,30 +539,38 @@ class Home extends HTMLElement {
   }
   set hass(value) {
     if (
-      this.current?.user?.id !== value.user?.id ||
+      this.current?.user !== value.user ||
+      (this.binding && !value.connection?.connected) ||
       this.current?.connection !== value.connection
     )
       this.dialog.close();
     this.current = value;
-    if (this.isConnected) this.update();
+    if (this.isConnected) {
+      this.listen();
+      this.update();
+    }
   }
   update() {
     // Never leave last-known controls enabled if the input projection fails.
     this.model = {};
     if (this.current?.user && this.current.connection?.connected !== false) {
       try {
-        this.model = adapter?.read(this.current) ?? {};
+        this.model = this.adapter?.read(this.current) ?? {};
       } catch {
         this.dialog.close();
       }
     }
-    if (this.panel === "departure" && !this.model.departure) this.dialog.close();
+    if (
+      (this.panel === "departure" && !this.model.departure) ||
+      (this.panel === "group" && !this.model.group)
+    )
+      this.dialog.close();
     const snapshot =
       JSON.stringify(this.model) + Math.floor(Date.now() / 60000);
     if (snapshot === this.snapshot) return;
     this.snapshot = snapshot;
     const html = view(this.model);
-    if (this.dialog.open && ["systems", "sauna"].includes(this.panel))
+    if (this.dialog.open && ["systems", "sauna", "group"].includes(this.panel))
       this.open(this.panel);
     if (html === this.last) return;
     this.last = html;
@@ -514,8 +585,23 @@ class Home extends HTMLElement {
   }
   open(id) {
     const m = this.model;
-    const prefs = id === "display" ? adapter?.preferences?.() : null;
+    const prefs = id === "display" ? this.adapter?.preferences?.() : null;
     const content = {
+      group: [
+        "Christmas Lights",
+        (m.group ?? [])
+          .map(
+            (item, i) =>
+              `<p>${button("member-" + i, item.label, escape(item.label) + " · " + item.status, item.enabled)}</p>`,
+          )
+          .join("") +
+          button(
+            "christmas",
+            "Run Christmas Lights",
+            "Run Christmas Lights",
+            m.christmas === true,
+          ),
+      ],
       departure: [
         "Morning Departure",
         `<p>Run the morning routine? Vehicle preconditioning is unverified. Check the vehicle before leaving.</p><div class="actions">${button("close", "Cancel", "Cancel")}${button("confirm", "Confirm departure", "Confirm", !!m.departure, "primary")}</div>`,
@@ -554,13 +640,15 @@ class Home extends HTMLElement {
   }
   async clickAction(id) {
     if (id === "close") return this.dialog.close();
+    if (id === "info-string" && this.model.group) return this.open("group");
     if (["display", "departure", "sauna", "systems"].includes(id))
       return this.open(id);
-    if (this.pending || !adapter || !this.isConnected || document.hidden) return;
+    if (this.pending || !this.adapter || !this.isConnected || document.hidden)
+      return;
     this.pending = true;
     try {
       if (["light", "dark", "auto", "reset", "save"].includes(id)) {
-        const prefs = adapter.preferences();
+        const prefs = this.adapter.preferences();
         if (id === "save") {
           const form = this.dialog.querySelector("form");
           const { light, dark } = Object.fromEntries(new FormData(form));
@@ -569,9 +657,11 @@ class Home extends HTMLElement {
               "Choose different start times.";
             return;
           }
-          await adapter.save({ ...prefs, light, dark });
+          await this.adapter.save({ ...prefs, light, dark });
         } else
-          await adapter.save(id === "reset" ? null : { ...prefs, mode: id });
+          await this.adapter.save(
+            id === "reset" ? null : { ...prefs, mode: id },
+          );
         this.open("display");
         return;
       }
@@ -583,15 +673,16 @@ class Home extends HTMLElement {
           !this.model.departure
         )
           return;
-        this.dialog.close();
       } else if (id === "minus" || id === "plus") {
         target = next(this.model.climate ?? {}, id === "plus" ? 1 : -1);
         if (target == null) return;
       }
-      await adapter.intent(id, target, this.current);
+      const operation = this.adapter.intent(id, target, this.current);
+      if (id === "confirm") this.dialog.close();
+      await operation;
       this.update();
     } catch {
-      this.open("error");
+      if (this.isConnected) this.open("error");
     } finally {
       this.pending = false;
     }
