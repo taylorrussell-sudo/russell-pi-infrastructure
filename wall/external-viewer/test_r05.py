@@ -511,6 +511,16 @@ class Change(unittest.TestCase):
             shutil.copy2(self.out/(role+".original"),self.root/role)
         self.assertEqual(r05.baseline(self.pins,*self.paths),files)
 
+    def test_tampered_candidate_suppresses_all_output(self):
+        files = self.observed_files()
+        _, changes = r05.analyze(files)
+        for role, candidate in changes.items():
+            for altered in (candidate+b" ", candidate.replace(b"lodge.gif",b"other.gif"),
+                            candidate+r05.ADDITION, candidate.replace(b"current.jpg",b"gone.jpg")):
+                with self.subTest(role=role), self.assertRaises(ValueError):
+                    r05.stage(files,{**changes,role:altered},self.out)
+                self.assertFalse(self.out.exists())
+
     def test_unknown_secondary_operation_reports_only_line_three(self):
         self.observed_files()
         worker = self.data["worker"].splitlines(keepends=True)
@@ -570,12 +580,79 @@ class Change(unittest.TestCase):
                 self.assertFalse(r05.analyze({**files,role:(altered,mode)})[1])
         for role in r05.EDIT:
             raw, mode = files[role]
-            for substitute in ("", ', "https://extra.example/"'):
-                altered = raw.replace((', "'+OLD[-1]+'"').encode(),
-                                      substitute.encode() if not substitute else
-                                      (', "'+OLD[-1]+'"'+substitute).encode())
+            last = ', "'+OLD[-1]+'"'
+            for substitute in ("", last+', "https://extra.example/"', ', "'+OLD[-2]+'"'):
+                altered = raw.replace(last.encode(),substitute.encode())
                 with self.subTest(role=role,substitute=substitute):
                     self.assertFalse(r05.analyze({**files,role:(altered,mode)})[1])
+
+    def test_observed_availability_click_worker_and_native_decisions(self):
+        self.observed_files()
+        self.assertEqual(self.run_tool().returncode,0)
+        inputs = OLD + EXPECTED + list(negatives()) + ["",None,False,0,[],{},[EXPECTED[0]]]
+        for suffix in (".original",".candidate"):
+            # Execute only our own synthetic fixtures. Simulate each boundary
+            # separately too, so upstream denial cannot mask a downstream grant.
+            code = """
+            let bridge=[], native=[];
+            const sender={id:'synthetic',frame:1,origin:'https://wall.example'};
+            const reply=()=>{};
+            const chrome={runtime:{
+              sendMessage(m){bridge.push(m);worker(m,sender,reply)},
+              sendNativeMessage(h,m){native.push(m)}
+            }};
+            const {worker,origins}=(()=>{ WORKER ;return {worker,origins:[...origins]}})();
+            const address={},button={},dialog={},label={},navigator={userActivation:{}};
+            let busy;
+            const {click,refresh}=(()=>{ CONTENT ;return {click,refresh}})();
+            const matrix=JSON.parse(require('node:fs').readFileSync(0,'utf8')).map(url=>{
+              function invoke(mode){
+                bridge=[]; native=[]; address.value=url; dialog.open=true; busy=false;
+                navigator.userActivation.isActive=true;
+                refresh();
+                const enabled=!button.disabled;
+                if(mode==='force') button.disabled=false;
+                if(mode==='stale') address.value='https://unapproved.example/';
+                if(mode==='closed') dialog.open=false;
+                if(mode==='busy') busy=true;
+                if(mode==='inactive') navigator.userActivation.isActive=false;
+                if(mode==='disabled') button.disabled=true;
+                click({isTrusted:mode!=='untrusted'});
+                if(mode==='repeat') click({isTrusted:true});
+                return [enabled, bridge, native];
+              }
+              const msg={type:'open',url};
+              function direct(data,change={}){
+                native=[];
+                worker(data,{...sender,...change},reply);
+                return native;
+              }
+              return [invoke('repeat'),invoke('force'),direct(msg),
+                ['untrusted','closed','inactive','busy','disabled','stale'].map(k=>invoke(k).slice(1)),
+                [direct(msg,{frame:0}),direct(msg,{id:'other'}),direct(msg,{origin:'https://other.example'}),
+                 direct({...msg,type:'other'}),direct({...msg,extra:1}),direct(null)]];
+            });
+            console.log(JSON.stringify({matrix,origins}));
+            """.replace("WORKER",(self.out/("worker"+suffix)).read_text()).replace(
+                "CONTENT",(self.out/("content1"+suffix)).read_text())
+            outcome = json.loads(subprocess.check_output(["node","-e",code],input=json.dumps(inputs).encode()))
+            self.assertEqual(outcome["origins"],["https://webcams.skiwhitewater.com",
+                             "https://calendar.example","https://avalanche.example"])
+            namespace = {}
+            exec((self.out/("host"+suffix)).read_bytes(),namespace)
+            accepted = OLD + (EXPECTED if suffix == ".candidate" else [])
+            guests = []
+            for url, (tap, forced, direct, blocked, invalid) in zip(inputs,outcome["matrix"],strict=True):
+                allowed = url in accepted
+                sent = [{"url":url}] if allowed else []
+                self.assertEqual(tap,[allowed,[{"type":"open","url":url}] if allowed else [],sent])
+                self.assertEqual(forced,tap)
+                self.assertEqual(direct,sent)
+                self.assertEqual(blocked,[[[],[]]]*6)
+                self.assertEqual(invalid,[[]]*6)
+                for message in tap[2]:
+                    namespace["launch"](message,"synthetic",guests.append)
+            self.assertEqual(guests,accepted)
 
     def test_mobile_contract(self):
         path = Path(__file__).resolve().parents[1]/"whitewater-access/frontend/russell-wall-whitewater.js"

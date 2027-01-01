@@ -98,6 +98,11 @@ def camera_values(values):
     return STILLS.issubset(values) and all(values.count(url) == 1 for url in STILLS)
 
 
+def verify_insertion(original, candidate):
+    require(candidate.count(ADDITION) == 1 and candidate.replace(ADDITION, b"", 1) == original)
+    require(all(candidate.count(url.encode()) == 1 for url in GIFS))
+
+
 def literal_collection(value):
     if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
             and value.func.id in ("set", "frozenset", "list", "tuple")
@@ -160,7 +165,8 @@ def validated_field(tree, check, parents, facts):
     guard, result = function.body
     require(guard is denial and deny_branch(guard) and isinstance(guard.body[0], ast.Raise)
             and guard.body[0].lineno == 59 and isinstance(result, ast.Return)
-            and result.lineno == 60 and ast.dump(result.value) == ast.dump(check.left))
+            and result.lineno == 60 and isinstance(result.value, ast.Subscript)
+            and ast.dump(result.value) == ast.dump(check.left))
     require(any(isinstance(n, ast.Call) and named(n.func, function.name) for n in ast.walk(tree)))
 
     # The later rejection checks the native caller, independently of the URL.
@@ -204,7 +210,7 @@ def host_gate(source, facts):
     facts["membership"] = [n.lineno for n in nodes if isinstance(n, ast.Compare)
                            and any(isinstance(op, (ast.In, ast.NotIn)) for op in n.ops)][:16]
     (body, values), = collections
-    require(len(values) == len(body.elts) == 19 and body.lineno <= 13 <= body.end_lineno
+    require(len(set(values)) == len(values) == len(body.elts) == 19 and body.lineno <= 13 <= body.end_lineno
             and not facts["camera_mapping"])
     parent = parents[body]
     assignment = parents[parent] if isinstance(parent, ast.Call) else parent
@@ -416,15 +422,18 @@ def js_gate(role, source, facts):
     require(all(t[i] == "," for i in range(decl+8, close, 2)))
     require(all(kinds[i] == "string" and t[i][0] in "'\"" and t[i][1:].startswith("https://")
                 and "\\" not in t[i] for i in literals))
-    require(len(literals) == 19 and camera_values([t[i][1:-1] for i in literals]))
+    values = [t[i][1:-1] for i in literals]
+    require(len(set(values)) == len(values) == 19 and camera_values(values))
     facts["table"] = decl_line
     uses = [i for i in refs(name) if i != decl+1]
     facts["table_references"] = [rows[i] for i in uses[:8]]
-    installed = len(uses) == 2
-    if installed:
+    paired = len(uses) == 2
+    if paired:
         require(facts["table_references"] == ([3, 8] if role == "worker" else [16, 28]))
+
         def line(n):
             return tuple(token for row, token in zip(rows, t) if row == n)
+
         use = uses[1]
     else:
         use, = uses
@@ -432,7 +441,7 @@ def js_gate(role, source, facts):
     end = pairs[use+3]
     raw = t[use+4:end]
     facts["gate"] = rows[use]
-    if installed and role == "worker":
+    if paired and role == "worker":
         # The Set rejection sits inside the two-argument sender validator.
         guard, _ = rejecting_if(use, end)
         require(len(raw) == 3 and raw[1:] == (".", "url")
@@ -448,9 +457,7 @@ def js_gate(role, source, facts):
         definition, check = refs(validator)
         require(definition < guard and rows[check] == 16 and check > pairs[body])
         end = pairs[check+1]
-        facts["secondary"] = "unverified"
-        worker_read(line(3), name, facts)
-    elif installed:
+    elif paired:
         dialog_gate(line, name, raw)
         facts["availability"] = 16
         check = use
@@ -503,7 +510,7 @@ def js_gate(role, source, facts):
         origin = t[binding+2:t.index(";", binding)]
         facts["input"] = rows[binding]
     if role == "content1":
-        require(installed or (len(origin) == 6 and IDENT.fullmatch(origin[0])
+        require(paired or (len(origin) == 6 and IDENT.fullmatch(origin[0])
                 and origin[1:4] == (".", "getAttribute", "(")
                 and origin[4] in ('"href"', "'href'") and origin[5] == ")"))
         trusted, = refs("isTrusted")
@@ -520,8 +527,7 @@ def js_gate(role, source, facts):
     require(send > rejected and scopes[send] == scopes[guard]
             and t[send-4:send] == ("chrome", ".", "runtime", ".") and t[send+1] == "(")
     require(role != "worker" or rows[send] == 17)
-    if installed:
-        require(rows[send] == (17 if role == "worker" else 30))
+    require(role != "content1" or not paired or rows[send] == 30)
     # Require a literal message argument with one unambiguous URL field.
     start = send+2 if role == "content1" else send+4
     require(t[start] == "{" and (role == "content1" or t[start-1] == ","))
@@ -529,7 +535,7 @@ def js_gate(role, source, facts):
             and scopes[i][-1] == start]
     require(all(IDENT.fullmatch(t[i]) and t[i+1] in (":", ",", "}") for i in keys))
     fields = [i for i in keys if t[i] == "url"]
-    if installed:
+    if paired:
         require(len(keys) == (1 if role == "worker" else 2))
     field, = fields
     if t[field+1] == ":":
@@ -537,6 +543,9 @@ def js_gate(role, source, facts):
     else:
         require(raw == (t[field],) and t[field+1] in ("}", ","))
     facts["send"] = rows[send]
+    if paired and role == "worker":
+        facts["secondary"] = "unverified"
+        worker_read(line(3), name, facts)
     return insert(source, offsets[literals[-1]])
 
 
@@ -596,8 +605,7 @@ def analyze(files):
                 changed = host_gate(source, facts)
             else:
                 changed = js_gate(role, source, facts)
-            require(changed.count(ADDITION) == 1 and changed.replace(ADDITION, b"", 1) == files[role][0])
-            require(all(changed.count(url.encode()) == 1 for url in GIFS))
+            verify_insertion(files[role][0], changed)
             facts["status"] = "matched"
             changes[role] = changed
         except (ValueError, IndexError, KeyError, SyntaxError, RecursionError):
@@ -609,6 +617,8 @@ def analyze(files):
 
 def stage(files, changes, out):
     require(tuple(changes) == EDIT)
+    for role in EDIT:
+        verify_insertion(files[role][0], changes[role])
     # Exclusive creation. Leave an existing directory entirely alone.
     out.mkdir(mode=0o700, exist_ok=False)
     try:
