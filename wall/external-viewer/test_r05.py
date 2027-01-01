@@ -49,7 +49,7 @@ def host_source(**changes):
         14: "})", 57: "def approved(raw):", 58: "    if raw in permitted:",
         59: "        return True", 60: "    return False",
         115: "def launch(message, caller, guest):",
-        116: "    if not caller: return",
+        116: "    if not caller or not isinstance(message.get('url'), str): return",
         117: "    raw = message.get('url')",
         118: "    if not approved(raw):", 119: "        return",
         120: "    return guest(raw)",
@@ -83,11 +83,23 @@ class HostGate(unittest.TestCase):
                        {"57":"def approved(raw): raw = raw.strip()", "58":"", "59":"", "60":""},
                        {"118":"    if approved(raw):"}, {"118":"    if not approved(raw.lower()):"},
                        {"118":"    if not other(raw):"}, {"119":"        return True"},
+                       {"119":"        guest(raw); return"}, {"120":"    return guest(other)"},
+                       {"117":"    raw = message.get('href')"},
+                       {"56":"frozenset = other"}, {"56":"def approved(raw): return True"},
                        {"117":"    raw = message.get('url').strip()"},
                        {"14":"    extra,})"}, {"14":"})\nother = "+repr(OLD)},
                        {"12":"permitted = unknown({"}):
             with self.subTest(lines=list(change)), self.assertRaises(ValueError):
                 r05.host_gate(host_source(**change).decode(),{})
+
+    def test_mapping_is_reported_without_guessing_values(self):
+        pairs = ", ".join(repr(u)+": 'PRIVATE_SENTINEL'" for u in OLD)
+        data = host_source(**{"12":"", "13":"permitted = {"+pairs+"}", "14":""})
+        facts = {}
+        with self.assertRaises(ValueError):
+            r05.host_gate(data.decode(),facts)
+        self.assertTrue(facts["camera_mapping"])
+        self.assertNotIn("PRIVATE_SENTINEL",json.dumps(facts))
 
 
 def undo(candidate):
@@ -221,6 +233,39 @@ class Change(unittest.TestCase):
         with self.assertRaises(ValueError):
             r05.baseline(self.pins,*self.paths)
 
+    def test_redacted_js_and_host_failure_together(self):
+        modified = dict(self.pins)
+        for role, old, new in (
+                ("worker", "message.url", "new URL(message.url).href"),
+                ("content1", "target = anchor", "target = PRIVATE_SENTINEL || anchor"),
+                ("host", "raw in permitted", "raw.strip() in permitted")):
+            data = self.data[role].replace(old.encode(),new.encode())
+            (self.root/role).write_bytes(data)
+            modified[role] = hashlib.sha256(data).hexdigest()
+        result = self.run_tool(pins=modified)
+        self.assertEqual(result.returncode,2)
+        report = json.loads(result.stdout)["roles"]
+        for role in r05.EDIT:
+            self.assertEqual(report[role]["status"],"unsupported")
+            self.assertIn("structure",report[role])
+        self.assertIn("URL",report["worker"]["structure"]["11"])
+        self.assertIn("strip",report["host"]["structure"]["58"])
+        self.assertNotIn("structure",report["content2"])
+        self.assertFalse(self.out.exists())
+
+    def test_legacy_check_drift_blocked_by_independent_receipt(self):
+        # Sender and guest isolation are existing r05 policy. No inference
+        # from names like "frame" or private launcher arguments is needed.
+        for role, guard in (("worker", b"!frame || "), ("host", b"not caller or ")):
+            with self.subTest(role=role):
+                path = self.root/role
+                self.assertIn(guard,self.data[role])
+                path.write_bytes(self.data[role].replace(guard,b""))
+                result = self.run_tool(private=True)
+                self.assertEqual(result.returncode,1)
+                self.assertFalse(self.out.exists())
+                path.write_bytes(self.data[role])
+
     def test_no_bypass_partial_write_or_overwrite(self):
         self.assertEqual(self.run_tool("worker:1").returncode,1)
         self.assertFalse(self.out.exists())
@@ -244,8 +289,13 @@ class Change(unittest.TestCase):
             ("worker","return false; }","return false; } const other = permits;"),
             ("worker","!policy(target)","policy(target)"),
             ("worker","!policy(target)","!policy(target) && false"),
+            ("worker","{ return false; }","{ if (frame) return false; }"),
+            ("worker","if (!frame","if (frame) if (!frame"),
             ("worker","message.url;","message.url.trim();"),
+            ("worker","message.url;","message.href;"),
             ("worker","url:target","url:other"),
+            ("worker","url:target","url:target, ...extra"),
+            ("worker","url:target","url:target, url:other"),
             ("worker","return false; }","return false; } permits.add('x');"),
             ("worker","new Set","new Map"),
             ("worker","lodge/","road/"),
@@ -258,6 +308,8 @@ class Change(unittest.TestCase):
             ("content1","!policy(target)","!policy(other)"),
             ("content1","!policy(target)","!policy(target.trim())"),
             ("content1","permits.has(x)","'permits.has(x)'"),
+            ("content1","permits.has(x)","permits.has(x) || false ? false : true"),
+            ("content1","url:target","href:target"),
             ("content2","PRIVATE_SENTINEL",OLD[0]),
         ):
             with self.subTest(role=role, new=new):
@@ -276,6 +328,7 @@ class Change(unittest.TestCase):
 
     def test_synthetic_chain(self):
         self.assertEqual(list(r05.GIFS),EXPECTED)
+        self.assertEqual(len(set(negatives())),122)
         values = OLD + EXPECTED + list(negatives()) + ["",None,False,0,[],{},[EXPECTED[0]]]
         self.assertEqual(self.run_tool().returncode,0)
         for after in (False,True):
@@ -310,8 +363,6 @@ class Change(unittest.TestCase):
             for raw,flags in zip(values,results,strict=True):
                 messages = [{"url":raw}] if raw in accepted else []
                 self.assertEqual(flags,[messages,[],[],messages])
-                if not isinstance(raw,str):
-                    continue
                 calls = []
                 view = {"camera":4,"modal":True,"scroll":182,"focus":"origin"}
                 windows = [view]

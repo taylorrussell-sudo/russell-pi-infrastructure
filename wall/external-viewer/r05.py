@@ -1,7 +1,7 @@
-"""Offline r05 inspection and optional staging. Never writes to the installed files."""
+"""Offline r05 gate verification and private staging. No installed code is run."""
 import ast
-import io
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -83,7 +83,7 @@ def baseline(pins, launcher, manifest, host):
 LINES = {"worker": 22, "content1": 35, "content2": 41, "host": 158}
 EDIT = ("worker", "content1", "host")
 WINDOWS = {"worker": (1, *range(8, 19)), "content1": (4, *range(16, 36)),
-           "host": (13, *range(57, 61), *range(116, 121))}
+           "host": (12, 13, 14, *range(56, 62), *range(115, 121))}
 
 
 def insert(source, pos):
@@ -127,12 +127,12 @@ def message_field(value):
         key = value.args[0]
     else:
         return False
-    return isinstance(key, ast.Constant) and key.value in ("url", "href")
+    return isinstance(key, ast.Constant) and key.value == "url"
 
 
 def deny_branch(node):
     # Require an early denial, never infer policy from an arbitrary call.
-    if not isinstance(node, ast.If) or node.orelse:
+    if not isinstance(node, ast.If) or node.orelse or len(node.body) != 1:
         return False
     last = node.body[-1]
     return (isinstance(last, ast.Raise) or
@@ -145,6 +145,12 @@ def host_gate(source, facts):
     parents = {child: n for n in ast.walk(tree) for child in ast.iter_child_nodes(n)}
     nodes = list(ast.walk(tree))
     collections = []
+    # A mapping may encode labels or privileges. Report its shape, never
+    # synthesize values or treat it as a simple collection.
+    facts["camera_mapping"] = any(
+        isinstance(n, ast.Dict) and camera_values(
+            [k.value for k in n.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)])
+        for n in nodes)
     for n in nodes:
         body = literal_collection(n)
         if body is not n:
@@ -157,31 +163,41 @@ def host_gate(source, facts):
     facts["membership"] = [n.lineno for n in nodes if isinstance(n, ast.Compare)
                            and any(isinstance(op, (ast.In, ast.NotIn)) for op in n.ops)][:16]
     (body, values), = collections
-    require(len(values) == len(body.elts) and body.lineno <= 13 <= body.end_lineno)
+    require(len(values) == len(body.elts) and body.lineno <= 13 <= body.end_lineno
+            and not facts["camera_mapping"])
     parent = parents[body]
     assignment = parents[parent] if isinstance(parent, ast.Call) else parent
     require(assignment in tree.body and isinstance(assignment, (ast.Assign, ast.AnnAssign))
             and literal_collection(assignment.value) is body)
     target, = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
     require(isinstance(target, ast.Name))
+    require(not any(isinstance(n, ast.arg) and n.arg == target.id for n in nodes))
+    if isinstance(parent, ast.Call):
+        require(not any(named(n, parent.func.id) and isinstance(n.ctx, ast.Store)
+                        or isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name == parent.func.id
+                        for n in nodes))
     ref, = [n for n in nodes if named(n, target.id) and n is not target]
     check = parents[ref]
+    facts["table_reference"] = ref.lineno
     require(isinstance(check, ast.Compare) and check.comparators == [ref]
             and isinstance(check.ops[0], ast.In) and check.lineno in (58, 59))
-    verdict = parents[check]
-    if isinstance(verdict, ast.BoolOp) and isinstance(verdict.op, ast.Or):
-        verdict = parents[verdict]
+    test = check
+    if isinstance(parents[test], ast.BoolOp) and isinstance(parents[test].op, ast.Or):
+        test = parents[test]
+    verdict = parents[test]
     if isinstance(verdict, ast.If):
         yes, = verdict.body
-        require(verdict.test is check and isinstance(yes, ast.Return)
+        require(verdict.test is test and isinstance(yes, ast.Return)
                 and isinstance(yes.value, ast.Constant) and yes.value.value is True)
     else:
         require(isinstance(verdict, ast.Return))
     function = parents[verdict]
     require(isinstance(function, ast.FunctionDef) and function in tree.body
             and not function.decorator_list and plain_parameter(function, check.left))
+    require(sum(isinstance(n, ast.FunctionDef) and n.name == function.name for n in nodes) == 1)
     # The one policy consumer must reject a failed check at the observed decision.
     use, = [n for n in nodes if named(n, function.name)]
+    facts["consumer"] = use.lineno
     call = parents[use]
     require(isinstance(call, ast.Call) and call.func is use and not call.keywords
             and call.lineno == 118)
@@ -193,13 +209,18 @@ def host_gate(source, facts):
         decision = parents[decision]
     require(deny_branch(decision))
     scope = parents[decision]
-    if isinstance(raw, ast.Name):
-        binding, = [n for n in ast.walk(scope) if named(n, raw.id) and isinstance(n.ctx, ast.Store)]
-        origin = parents[binding]
-        require(isinstance(origin, ast.Assign) and parents[origin] is scope
-                and origin.lineno < decision.lineno and message_field(origin.value))
-    else:
-        require(message_field(raw))
+    require(isinstance(raw, ast.Name))
+    binding, = [n for n in ast.walk(scope) if named(n, raw.id) and isinstance(n.ctx, ast.Store)]
+    origin = parents[binding]
+    facts["input"] = origin.lineno
+    require(isinstance(origin, ast.Assign) and parents[origin] is scope
+            and origin.lineno < decision.lineno and message_field(origin.value))
+    # A check used only for logging is insufficient. The same variable must
+    # reach a later call in the same branch. The private reviewer confirms
+    # the actual guest executable and its unchanged arguments.
+    require(any(isinstance(n, ast.Call) and n.lineno > decision.end_lineno
+                and any(named(arg, raw.id) for arg in ast.walk(n))
+                for n in ast.walk(scope)))
     facts.update(table=assignment.lineno, gate=check.lineno, denial=decision.lineno)
     # AST columns count UTF-8 bytes. Insert after the final literal, retaining
     # comments, indentation, CRLF, Unicode and a possible trailing comma.
@@ -237,6 +258,7 @@ def structure(tokens):
     # Match delimiters and record enclosing scopes before each token.
     stack, pairs, scopes = [], {}, []
     for i, token in enumerate(tokens):
+        require(len(stack) < 64)
         scopes.append(tuple(stack))
         if token in ("(", "[", "{"):
             stack.append(i)
@@ -263,6 +285,7 @@ def js_gate(role, source, facts):
     def end_of_rejection(start):
         end = pairs[start] if t[start] == "{" else t.index(";", start) + 1
         body = t[start+1:end] if t[start] == "{" else t[start:end]
+        require(not any(keyword in body for keyword in ("if", "else", "switch", "for", "while")))
         require(any(body[-len(tail):] == tail for tail in
                     (("return", ";"), ("return", "false", ";"), ("return",), ("return", "false"))))
         require("else" not in t[end:end+1] and "else" not in t[end+1:end+2])
@@ -274,6 +297,7 @@ def js_gate(role, source, facts):
         parent = scopes[first][-1]
         end = pairs[parent]
         require(t[parent-1:parent+1] == ("if", "(")
+                and t[parent-2] in (";", "{", "}")
                 and (first-2 == parent or t[first-2] == "||")
                 and (last+1 == end or t[last+1] == "||")
                 and not any(t[i] in ("?", ",", "=") and scopes[i] == scopes[first]
@@ -285,13 +309,15 @@ def js_gate(role, source, facts):
              and t[i+2:i+7] == ("=", "new", "Set", "(", "[")]
     name = t[decl+1]
     close = pairs[decl+6]
-    require(t[close+1] == ")" and IDENT.fullmatch(name))
+    require(t[close+1] == ")" and IDENT.fullmatch(name)
+            and (t[close+2] == ";" or rows[close+2] > rows[close+1]))
     literals = list(range(decl+7, close, 2))
     require(all(t[i] == "," for i in range(decl+8, close, 2)))
     require(all(kinds[i] == "string" and t[i][0] in "'\"" and t[i][1:].startswith("https://")
                 and "\\" not in t[i] for i in literals))
     require(camera_values([t[i][1:-1] for i in literals]))
     facts["table"] = decl_line
+    facts["table_references"] = [rows[i] for i in refs(name) if i != decl+1][:8]
     use, = [i for i in refs(name) if i != decl+1]
     require(first <= rows[use] <= last and t[use+1:use+4] == (".", "has", "("))
     end = pairs[use+3]
@@ -312,6 +338,10 @@ def js_gate(role, source, facts):
         else:
             require(t[use-1] in ("return", "=>") and t[end+1] in (";", "||", "}"))
             require(t[use-1] != "return" or rows[use-1] == rows[use])
+            if t[end+1] == "||":
+                terminator = t.index(";", end)
+                require(not any(t[i] in ("?", ",", "=") and scopes[i] == scopes[use]
+                                for i in range(end+1, terminator)))
         # function policy(x) {...}, const policy = (x) => ... or x => ...
         definitions = []
         for i in refs(raw[0]):
@@ -324,9 +354,10 @@ def js_gate(role, source, facts):
             if t[i-3] == "const" and t[i-1] == "=" and t[i+1] == "=>":
                 definitions.append((i-2, i+2))
         (definition, body), = definitions
-        require(body == use or body in scopes[use])
+        require(body == use or [i for i in scopes[use] if t[i] == "{"][-1] == body)
         require(not any(t[i+1] == "=" for i in refs(raw[0]) if body <= i < use))
         check, = [i for i in refs(t[definition]) if i != definition]
+        facts["consumer"] = rows[check]
         require(check > end and t[check+1] == "(")
         end = pairs[check+1]
         raw = t[check+2:end]
@@ -339,6 +370,7 @@ def js_gate(role, source, facts):
         binding, = [i for i in refs(raw[0]) if i < guard and t[i-1] == "const" and t[i+1] == "="]
         require(scopes[binding] == scopes[guard])
         origin = t[binding+2:t.index(";", binding)]
+        facts["input"] = rows[binding]
     if role == "content1":
         require(len(origin) == 6 and IDENT.fullmatch(origin[0])
                 and origin[1:4] == (".", "getAttribute", "(")
@@ -351,15 +383,19 @@ def js_gate(role, source, facts):
         facts["gesture"] = rows[trusted]
         method = "sendMessage"
     else:
-        require(len(origin) == 3 and IDENT.fullmatch(origin[0])
-                and origin[1] == "." and origin[2] in ("url", "href"))
+        require(len(origin) == 3 and IDENT.fullmatch(origin[0]) and origin[1:] == (".", "url"))
         method = "sendNativeMessage"
     send, = refs(method)
     require(send > rejected and scopes[send] == scopes[guard]
             and t[send-4:send] == ("chrome", ".", "runtime", ".") and t[send+1] == "(")
     require(role != "worker" or rows[send] == 17)
-    fields = [i for i in range(send+2, pairs[send+1]) if t[i] in ("url", "href")
-              and t[i-1] in ("{", ",") and t[scopes[i][-1]] == "{"]
+    # Require a literal message argument with one unambiguous URL field.
+    start = send+2 if role == "content1" else send+4
+    require(t[start] == "{" and (role == "content1" or t[start-1] == ","))
+    keys = [i for i in range(start+1, pairs[start]) if t[i-1] in ("{", ",")
+            and scopes[i][-1] == start]
+    require(all(IDENT.fullmatch(t[i]) and t[i+1] in (":", ",", "}") for i in keys))
+    fields = [i for i in keys if t[i] == "url"]
     field, = fields
     if t[field+1] == ":":
         require(t[field+2:field+2+len(raw)] == raw and t[field+2+len(raw)] in ("}", ","))
