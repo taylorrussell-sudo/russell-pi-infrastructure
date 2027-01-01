@@ -143,6 +143,10 @@ def check(settings):
         expect(snow).to_contain_text("65 cm", timeout=20000)
         expect(snow).to_contain_text("17")
         expect(snow).to_contain_text("22")
+        overview = settings.get("overview")
+        if overview:
+            from overview import check_overview, layout
+            expect(frame.locator("#regional-copy")).to_contain_text("Fictional flurries", timeout=12000)
         candidate = settings["candidate"]
         expect(frame.locator("#report-tier")).to_have_count(int(candidate))
         expect(frame.locator("html")).to_have_attribute("data-theme", "light")
@@ -157,15 +161,18 @@ def check(settings):
             page.screenshot(path=evidence / "mobile-overview.jpg", quality=75)
 
         if candidate and not tls:
-            for label, width, height in (
+            sizes = [
                 ("wall", 1920, 1080),
                 ("desktop", 1440, 900),
                 ("phone", 390, 844),
-            ):
+            ]
+            if overview:
+                sizes.insert(-1, ("narrow", 320, 844))
+            for label, width, height in sizes:
                 page.set_viewport_size({"width": width, "height": height})
                 # Wait for Lovelace to finish adding/removing its 256px sidebar.
                 # Otherwise a resized capture can show the previous frame width.
-                frame_width = width if label == "phone" else width - 256
+                frame_width = width if width < 500 else width - 256
                 expect(page.locator(selector)).to_have_css("width", f"{frame_width}px")
                 for theme in ("dark", "light"):
                     page.evaluate(
@@ -175,6 +182,8 @@ def check(settings):
                     frame.locator("html").evaluate(
                         "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
                     )
+                    if overview:
+                        layout(frame)
                     page.screenshot(
                         path=evidence / f"{label}-{theme}.jpg", animations="disabled"
                     )
@@ -184,6 +193,11 @@ def check(settings):
                     box = page.locator(selector).bounding_box()
                     dock = page.locator("navbar-card .navbar").bounding_box()
                     assert box["y"] + box["height"] <= dock["y"] + 1
+            if overview:
+                week = frame.locator("#week")
+                week.scroll_into_view_if_needed()
+                expect(week).to_be_in_viewport(ratio=0.95)
+                page.screenshot(path=evidence / "week.png", animations="disabled")
             for detail in ("snow-detail", "profile-detail"):
                 frame.locator(f'#overview [data-open-detail="{detail}"]').first.click()
                 expect(frame.locator("#" + detail)).to_be_visible()
@@ -195,6 +209,9 @@ def check(settings):
             control.click()
             expect(control).to_have_attribute("aria-current", "page")
 
+        if overview:
+            check_overview(page, frame, selector, lambda: open_page(mobile, 2),
+                           evidence if not tls else None)
         if settings["expert"]:
             from expert import check_expert
             check_expert(page, frame, selector, tab, evidence if not tls else None)

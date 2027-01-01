@@ -8,15 +8,17 @@ Core checks a private list of household user IDs and the active HA session on ea
 
 The public HA resource contains the card code. The Mountain document, weather, refresh and road camera use authenticated HA WebSocket messages. Core can log WebSocket responses at debug level. The card therefore uses HA’s authenticated HTTP client for the avalanche bulletin, Sherpa metadata and graphic. The dedicated GET route under `/api/russell_wall_whitewater/guidance/` accepts only `bulletin`, `sherpa` and a numeric Sherpa PNG filename. It checks the household account and session before retrieval and again before delivery, rejects query strings and marks successful responses `private, no-store`. The embedded Mountain document runs in an opaque sandbox with hash-pinned scripts. It receives results over its own message channel and has no HA token. The existing opt-in resort stills load directly from the approved HTTPS camera host with the Mountain renderer’s own cooldown. The bridge stores no provider data on disk.
 
-Version 0.3.1 accepts only the reviewed pairs of served HTML and JavaScript for Mountain v0.6.0, v0.7.0, v0.7.1 and v0.7.2, each with webcams off or on. It verifies the entire compiled template, including its CSP, before returning it. A future Mountain renderer release requires verifying new hashes and adaptation points before enabling it on mobile. A rejected release produces a retryable status in the tab.
+Version 0.3.2 accepts only the reviewed pairs of served HTML and JavaScript for Mountain v0.6.0, v0.7.0, v0.7.1, v0.7.2 and v0.8.0, each with webcams off or on. It verifies the entire compiled template, including its CSP, before returning it. A future Mountain renderer release requires verifying new hashes and adaptation points before enabling it on mobile. A rejected release produces a retryable status in the tab.
 
-## Existing installation (0.3.0 → 0.3.1)
+## Existing installation (0.3.1 → 0.3.2)
 
-Read the [WW-11C handoff, release inventory and recovery gates](release/0.3.1/README.md) before staging. Replace only the component manifest and compiler after review and approval. Keep the existing 0.3.0 frontend, registration and Mountain 0.7.1 through host acceptance and recovery. The [0.3.0 handoff](release/0.3.0/README.md) describes the previous update.
+Read the [WW-12C handoff, release inventory and recovery gates](release/0.3.2/README.md) before staging. Replace only the component manifest and compiler after review and approval. Keep the existing 0.3.0 frontend, registration and Mountain 0.7.2 through host acceptance and recovery. The [0.3.1 handoff](release/0.3.1/README.md) describes the previous update.
 
 On a separately approved Mountain 0.7.2 installation, open **Expert weather** from Overview or snow detail, expand it in Forecast or visit Weather & Avalanche. Regional discussion uses the existing private bulletin opt-in. Model hours and amounts remain independent. Both official links use the existing address and copy dialog when embedded.
 
-With opted-in Mountain 0.7.0, 0.7.1 or 0.7.2, choose a resort camera and tap **Time-lapse**, then **Open time-lapse** in the HA confirmation. The official destination opens separately where supported. If the browser blocks it, the address and copy controls remain available. The kiosk keeps its own viewer path.
+On a later, separately approved Mountain 0.8.0 installation, **Discussion** on the Avalanche Canada card opens regional weather. Automatic visible Overview checks require separate Mountain permission and configuration. This host update leaves them off by default and makes no provider changes.
+
+With opted-in Mountain 0.7.0, 0.7.1, 0.7.2 or 0.8.0, choose a resort camera and tap **Time-lapse**, then **Open time-lapse** in the HA confirmation. The official destination opens separately where supported. If the browser blocks it, the address and copy controls remain available. The kiosk keeps its own viewer path.
 
 ## First installation and full removal after review
 
@@ -35,4 +37,4 @@ russell_wall_whitewater:
 
 ## Reproduce qualification
 
-See the [0.3.1 test matrix and reproduction](release/0.3.1/TESTS.md) and the [original installation lab](qualification-2026-12-27.md). Run only in a disposable environment.
+See the [0.3.2 test matrix and reproduction](release/0.3.2/TESTS.md) and the [original installation lab](qualification-2026-12-27.md). Run only in a disposable environment.

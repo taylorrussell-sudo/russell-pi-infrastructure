@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
-from served import BASE, EXPERT, FROZEN, entities
+from served import BASE, EXPERT, OVERVIEW, FROZEN, entities
 from test_renderer import BRIDGE, REPO, view
 
 ACCESS = Path(__file__).resolve().parents[1]
@@ -18,7 +18,7 @@ class Sessions(unittest.TestCase):
     def setUpClass(cls):
         cls.templates = [
             view.compile_view(*entities(REPO, rev)["off"], BRIDGE)
-            for rev in (BASE, EXPERT)
+            for rev in (BASE, EXPERT, OVERVIEW)
         ]
         cls.png = base64.b64encode(
             subprocess.check_output(
@@ -58,7 +58,7 @@ class Sessions(unittest.TestCase):
         p.evaluate(
             """([views,png])=>{
           window.card=document.createElement('russell-wall-whitewater');
-          window.ops=[]; window.http=[]; window.version=1;
+          window.ops=[]; window.http=[]; window.version=2;
           const connection=Object.assign(new EventTarget(),{connected:true});
           window.peer={connection,user:{id:'fixture'},async callWS({type,operation}){
             if(type==='russell_wall_calendar/view')return '<body>Calendar fixture</body>';
@@ -162,6 +162,8 @@ class Sessions(unittest.TestCase):
         p.wait_for_function("card.port && !calendar.frame")
 
     def test_expired_or_forbidden(self):
+        # This peer returns weather 503. Mountain 0.8 suppresses bulletin reads while unhealthy.
+        self.p.evaluate("window.version=1")
         self.mount()
         for denial in (401, 403):
             self.p.evaluate("n=>window.denial=n", denial)

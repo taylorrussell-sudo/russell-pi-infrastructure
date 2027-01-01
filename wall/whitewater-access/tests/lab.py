@@ -29,9 +29,10 @@ from homeassistant.const import __version__
 PACKAGE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE.parent / "calendar-access/tests"))
 from expert import MARKER, exercise
+from overview import exercise_overview
 from transition import rehearse, verify
 from recovery import RecoveryLab
-from served import BASE, EXPERT, FROZEN, PATCH, entities
+from served import BASE, EXPERT, FROZEN, PATCH, OVERVIEW, entities
 
 DOMAIN = "russell_wall_whitewater"
 API = "/v1/"
@@ -199,16 +200,16 @@ def serve_mountain(source):
 async def check_views(hass, sock, api, counts, repo):
     """Replay actual entities across upgrades on one authenticated connection."""
     pairs = {}
-    for rev in (BASE, FROZEN, PATCH, EXPERT):
+    for rev in (BASE, FROZEN, PATCH, EXPERT, OVERVIEW):
         pairs[rev] = await hass.async_add_executor_job(entities, repo, rev)
     ident = 0
 
-    async def attempt(html, js, valid, *, status=200, mime="text/html"):
+    async def attempt(html, js, valid, *, status=200, mime="text/html", script_mime="text/javascript"):
         nonlocal ident
         ident += 1
         api.overrides = {
             "/": (status, html, mime),
-            "/dashboard.js": (200, js, "text/javascript"),
+            "/dashboard.js": (200, js, script_mime),
         }
         api.observed = {path: Event() for path in api.overrides}
         before = counts.copy()
@@ -230,15 +231,16 @@ async def check_views(hass, sock, api, counts, repo):
         assert counts - before == {("GET", "/"): 1, ("GET", "/dashboard.js"): 1}
 
     try:
-        for selected in (BASE, FROZEN, PATCH, EXPERT, PATCH, FROZEN):
+        for selected in (BASE, FROZEN, PATCH, EXPERT, OVERVIEW, EXPERT, PATCH, FROZEN):
             for flag, (html, js) in pairs[selected].items():
                 await attempt(html, js, True)
                 for other in pairs:
                     if other != selected:
                         await attempt(html, pairs[other][flag][1], False)
-        html, js = pairs[EXPERT]["on"]
+        html, js = pairs[OVERVIEW]["on"]
         await attempt(html, js, False, status=302)
         await attempt(html, js, False, mime="text/plain")
+        await attempt(html, js, False, script_mime="application/javascript")
         await attempt(b"x" * 300_001, js, False)
         await attempt(html, b"x" * 120_001, False)
         await attempt(*pairs[BASE]["on"], True)
@@ -311,9 +313,12 @@ async def core(root, stage, source, evidence, browser_python):
             else None
         )
         users = {u.name: u for u in await hass.auth.async_get_users()}
-        transition = stage in {"before", "compatible", "expert", "reverted", "after"}
+        transition = stage in {"before", "compatible", "overview", "reverted", "after"}
         tokens = []
-        for name in ("Household", "Other"):
+        accounts = ["Household", "Other"]
+        if not transition:
+            accounts.append("Household")  # Second independent session for simultaneous clients.
+        for name in accounts:
             assert not users[name].is_admin
             if transition and stage != "before":
                 # Reuse the original synthetic login across both file changes.
@@ -395,7 +400,7 @@ async def core(root, stage, source, evidence, browser_python):
             try:
                 if transition:
                     await verify(stage, root, await connected(0), api, hass, os.environ["MOUNTAIN"])
-                    if stage == "expert":
+                    if stage == "overview":
                         payload = dict(native_only=True, tls=False, tokens=tokens,
                                        source=str(source), evidence=str(evidence))
                         await hass.async_add_executor_job(partial(
@@ -524,13 +529,17 @@ async def core(root, stage, source, evidence, browser_python):
                 script = await hass.async_add_executor_job(
                     (source / "mountain_service/dashboard.js").read_bytes
                 )
-                expert = hashlib.sha256(script).hexdigest() == (
+                digest = hashlib.sha256(script).hexdigest()
+                expert = digest == (
                     "edbd827902f886bcf9725f3144ac3978ee05d558c9e391cbdf94992fc7af00fb"
                 )
+                overview = digest == (
+                    "d60749ebab0872292db2911ab48fea29c8c9af60db73f40fa75d4805d7cf671f"
+                )
                 payload = {
+                    "overview": overview,
                     "expert": expert,
-                    "candidate": expert or hashlib.sha256(script).hexdigest()
-                    in {
+                    "candidate": expert or overview or digest in {
                         "abfe5889a4bd15d01f1c296ad7a7812a56470539e47db58ffc1612a1cd2fecb6",
                         "24cb9637137bf1629202e0da062aaa7d04aa7ef90bd0c9333308bbfeec5ecb36",
                     },
@@ -540,24 +549,42 @@ async def core(root, stage, source, evidence, browser_python):
                     "evidence": str(evidence),
                 }
                 try:
-                    stdout, _ = await asyncio.wait_for(
-                        exercise(child, payload, api, counts) if expert
-                        else child.communicate(json.dumps(payload).encode()),
-                        300 if expert else 160,
-                    )
+                    if overview or expert:
+                        driver = exercise_overview if overview else exercise
+                        scenario = driver(child, payload, api, counts)
+                    else:
+                        scenario = child.communicate(json.dumps(payload).encode())
+                    stdout, _ = await asyncio.wait_for(scenario, 300 if expert else 160)
                 finally:
                     if child.returncode is None:
                         child.kill()
                         await child.wait()
                 assert child.returncode == 0, "browser qualification failed"
                 print(stdout.decode().strip(), flush=True)
-                if expert:
+                if expert or overview:
                     assert not any(
                         MARKER in str(state.state) or MARKER in str(state.attributes)
                         for state in hass.states.async_all()
                     )
                 bulletin = await guidance("bulletin", 0, 200)
                 assert "Synthetic Kootenay bulletin" in json.dumps(bulletin)
+                if overview:
+                    body = bulletin["body"]
+                    assert body["checking"] is False and body["next_check_at"] > body["as_of"]
+                    sock = await connected(0)
+                    await sock.send_json({"id": 1, "type": DOMAIN + "/request", "operation": "weather"})
+                    weather = (await sock.receive_json())["result"]["body"]
+                    await sock.close()
+                    assert weather["automatic_bulletin"] is False
+                    assert not {"checking", "next_check_at", "bulletin"} & weather.keys()
+                    assert MARKER not in json.dumps(weather)
+                    for status, data, mime in ((302, b"{}", "application/json"),
+                                               (200, b"{}", "text/plain"),
+                                               (200, b" " * 2_000_000 + b"{}", "application/json")):
+                        api.overrides["/v1/backcountry/bulletin"] = (status, data, mime)
+                        await guidance("bulletin", 0, 502)
+                    api.overrides.clear()
+                    print("PASS Overview shared cold check, wake, fallback, expiry and scheduling metadata")
                 sherpa = await guidance("sherpa", 0, 200)
                 graphic = await guidance(
                     sherpa["body"]["data"]["image"].split("/")[-1], 0, 200
@@ -640,7 +667,7 @@ async def core(root, stage, source, evidence, browser_python):
 def main():
     stage, root_or_source, browser_python, evidence = sys.argv[1:5]
     evidence = Path(evidence).resolve()
-    if stage not in ("run", "upgrade", "transition"):
+    if stage not in ("run", "upgrade", "transition", "qualify", "pair"):
         with asyncio.Runner(loop_factory=runner.create_event_loop) as loop:
             loop.run(
                 core(
@@ -696,9 +723,9 @@ def main():
 
         configuration(root, False)
         boot("seed", root)
-        if stage == "transition":
+        if stage in ("transition", "pair"):
             configuration(root, True)
-            rehearse(root, RecoveryLab(tmp), boot, Path(sys.argv[5]).resolve())
+            rehearse(root, RecoveryLab(tmp) if stage == "transition" else None, boot, Path(sys.argv[5]).resolve())
             return
         if stage == "upgrade":
             # Recreate the installed 0.2.0 package from the verified merge.
@@ -712,8 +739,9 @@ def main():
                     f"a367ec0220c260a00639d1f82ea3f8102f69f872:wall/whitewater-access/{path}",
                 ], cwd=PACKAGE))
             configuration(root, True, module="0.1.1")
-        recovery = RecoveryLab(tmp)
-        recovery.verify(root, tmp / "baseline")
+        if stage != "qualify":
+            recovery = RecoveryLab(tmp)
+            recovery.verify(root, tmp / "baseline")
         shutil.copytree(
             PACKAGE / "custom_components" / DOMAIN,
             root / "custom_components" / DOMAIN,
@@ -722,12 +750,16 @@ def main():
         )
         shutil.copyfile(PACKAGE / "frontend" / RESOURCE, root / "www" / RESOURCE)
         configuration(root, True)
-        recovery.verify(root, tmp / "candidate")
-        print(
-            "PASS two exact encrypted snapshot restores including bytes, permissions, dashboard and private viewer configuration",
-            flush=True,
-        )
-        boot("http", tmp / "candidate")
+        candidate = root
+        if stage == "qualify":
+            subprocess.run([sys.executable, "-m", "homeassistant", "--script",
+                            "check_config", "-c", root], check=True)
+        else:
+            candidate = tmp / "candidate"
+            recovery.verify(root, candidate)
+            print("PASS two exact encrypted snapshot restores including bytes, permissions,"
+                  " dashboard and private viewer configuration", flush=True)
+        boot("http", candidate)
         subprocess.run(
             [
                 "openssl",
@@ -754,7 +786,7 @@ def main():
         # Use an independent fixture for the TLS import, retaining the restored users.
         secure = tmp / "secure"
         shutil.copytree(
-            tmp / "candidate",
+            candidate,
             secure,
             ignore=lambda folder, names: (
                 {"http"} if Path(folder).name == ".storage" else set()
@@ -762,7 +794,8 @@ def main():
         )
         configuration(secure, True, tls=True)
         boot("https", secure)
-        boot("previous" if stage == "upgrade" else "rollback", tmp / "baseline")
+        if stage != "qualify":
+            boot("previous" if stage == "upgrade" else "rollback", tmp / "baseline")
 
 
 if __name__ == "__main__":
