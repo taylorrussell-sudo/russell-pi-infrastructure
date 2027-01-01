@@ -48,6 +48,68 @@ def negatives():
     yield "https://unapproved.example/"
 
 
+def numbered(role, code, newline="\n"):
+    return (newline.join(code.get(i, "") for i in range(1, r05.LINES[role]+1)) + newline).encode()
+
+
+def host_source(**changes):
+    # Fabricated source matching only the observed layout, including a wrapper
+    # and a comment that the old literal-collection regex could not recognize.
+    lines = {
+        1: "#!/usr/bin/python3",
+        12: "permitted: frozenset = frozenset({  # synthetic",
+        13: "    " + ", ".join(map(json.dumps, OLD)) + ",  # keep",
+        14: "})", 57: "def approved(raw):", 58: "    if raw in permitted:",
+        59: "        return True", 60: "    return False",
+        115: "def launch(message, caller, guest):",
+        116: "    if not caller: return",
+        117: "    raw = message.get('url')",
+        118: "    if not approved(raw):", 119: "        return",
+        120: "    return guest(raw)",
+    }
+    lines.update({int(k): v for k, v in changes.items()})
+    return numbered("host", lines, "\r\n")
+
+
+class HostGate(unittest.TestCase):
+    def test_literal_collections_and_verified_consumer(self):
+        for opener, end in (("{","}"), ("[","]"), ("(",")"), ("set([","])"),
+                            ("frozenset({","})"), ("tuple([","])")):
+            for membership in ({"58":"    return raw in permitted", "59":""},
+                               {"58":"", "59":"    return raw in permitted or False"}, {}):
+                with self.subTest(opener=opener, membership=membership):
+                    original = host_source(**{"12":"permitted = "+opener, "14":end,
+                                              **membership}).replace(b'keep', 'café'.encode())
+                    facts = {}
+                    changed = r05.host_gate(original.decode(), facts)
+                    self.assertEqual(facts["denial"],118)
+                    self.assertEqual(undo(changed), original)
+                    scope = {}
+                    exec(changed,scope)  # Synthetic fixture only.
+                    self.assertEqual(set(scope["permitted"]),set(OLD + EXPECTED))
+
+    def test_refuse_unused_mutating_inverted_or_normalized_policy(self):
+        for change in ({"58":"    if raw not in permitted:"}, {"59":"        return False"},
+                       {"58":"    if raw.strip() in permitted:"},
+                       {"58":"    if raw in other:"}, {"58":"    return not raw in permitted","59":""},
+                       {"56":"spare = permitted"}, {"56":"permitted = other"},
+                       {"57":"def approved(raw): raw = raw.strip()", "58":"", "59":"", "60":""},
+                       {"118":"    if approved(raw):"}, {"118":"    if not approved(raw.lower()):"},
+                       {"118":"    if not other(raw):"}, {"119":"        return True"},
+                       {"117":"    raw = message.get('url').strip()"},
+                       {"14":"    extra,})"}, {"14":"})\nother = "+repr(OLD)},
+                       {"12":"permitted = unknown({"}):
+            with self.subTest(lines=list(change)), self.assertRaises(ValueError):
+                r05.host_gate(host_source(**change).decode(),{})
+
+
+def undo(candidate):
+    added = "".join(', "'+url+'"' for url in EXPECTED).encode()
+    if candidate.count(added) != 1:
+        raise AssertionError("unexpected insertion count")
+    return candidate.replace(added, b"", 1)
+
+
 class Change(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()

@@ -76,6 +76,140 @@ def baseline(pins, launcher, manifest, host):
     return files
 
 
+# The owner's WW-12B.2b observations constrain the supported release. They
+# locate the review, but do not prove that a list actually authorizes anything.
+LINES = {"worker": 22, "content1": 35, "content2": 41, "host": 158}
+EDIT = ("worker", "content1", "host")
+WINDOWS = {"worker": (1, *range(8, 19)), "content1": (4, *range(16, 36)),
+           "host": (13, *range(57, 61), *range(116, 121))}
+
+
+def insert(source, pos):
+    # A single insertion before the original separator or closing bracket.
+    extra = "".join(", " + json.dumps(url) for url in GIFS)
+    return (source[:pos] + extra + source[pos:]).encode()
+
+
+def camera_values(values):
+    return STILLS.issubset(values) and all(values.count(url) == 1 for url in STILLS)
+
+
+def literal_collection(value):
+    if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+            and value.func.id in ("set", "frozenset", "list", "tuple")
+            and len(value.args) == 1 and not value.keywords):
+        value = value.args[0]
+    if isinstance(value, (ast.Set, ast.List, ast.Tuple)):
+        return value
+
+
+def named(node, name):
+    return isinstance(node, ast.Name) and node.id == name
+
+
+def plain_parameter(function, value):
+    return (isinstance(value, ast.Name) and len(function.args.args) == 1
+            and function.args.args[0].arg == value.id
+            and not any(named(n, value.id) and not isinstance(n.ctx, ast.Load)
+                        for n in ast.walk(function)))
+
+
+def message_field(value):
+    # Accept only an unmodified message field, with an optional constant default.
+    if isinstance(value, ast.Subscript) and isinstance(value.value, ast.Name):
+        key = value.slice
+    elif (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+          and isinstance(value.func.value, ast.Name) and value.func.attr == "get"
+          and not value.keywords and 1 <= len(value.args) <= 2
+          and all(isinstance(n, ast.Constant) for n in value.args)):
+        key = value.args[0]
+    else:
+        return False
+    return isinstance(key, ast.Constant) and key.value in ("url", "href")
+
+
+def deny_branch(node):
+    # Require an early denial, never infer policy from an arbitrary call.
+    if not isinstance(node, ast.If) or node.orelse:
+        return False
+    last = node.body[-1]
+    return (isinstance(last, ast.Raise) or
+            isinstance(last, ast.Return) and (last.value is None or
+            isinstance(last.value, ast.Constant) and last.value.value in (False, None)))
+
+
+def host_gate(source, facts):
+    tree = ast.parse(source)
+    parents = {child: n for n in ast.walk(tree) for child in ast.iter_child_nodes(n)}
+    nodes = list(ast.walk(tree))
+    collections = []
+    for n in nodes:
+        body = literal_collection(n)
+        if body is not n:
+            continue
+        values = [e.value for e in body.elts if isinstance(e, ast.Constant)
+                  and isinstance(e.value, str)]
+        if camera_values(values):
+            collections.append((body, values))
+    facts["camera_collections"] = [n.lineno for n, _ in collections][:6]
+    facts["membership"] = [n.lineno for n in nodes if isinstance(n, ast.Compare)
+                           and any(isinstance(op, (ast.In, ast.NotIn)) for op in n.ops)][:16]
+    (body, values), = collections
+    require(len(values) == len(body.elts) and body.lineno <= 13 <= body.end_lineno)
+    parent = parents[body]
+    assignment = parents[parent] if isinstance(parent, ast.Call) else parent
+    require(assignment in tree.body and isinstance(assignment, (ast.Assign, ast.AnnAssign))
+            and literal_collection(assignment.value) is body)
+    target, = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
+    require(isinstance(target, ast.Name))
+    ref, = [n for n in nodes if named(n, target.id) and n is not target]
+    check = parents[ref]
+    require(isinstance(check, ast.Compare) and check.comparators == [ref]
+            and isinstance(check.ops[0], ast.In) and check.lineno in (58, 59))
+    verdict = parents[check]
+    if isinstance(verdict, ast.BoolOp) and isinstance(verdict.op, ast.Or):
+        verdict = parents[verdict]
+    if isinstance(verdict, ast.If):
+        yes, = verdict.body
+        require(verdict.test is check and isinstance(yes, ast.Return)
+                and isinstance(yes.value, ast.Constant) and yes.value.value is True)
+    else:
+        require(isinstance(verdict, ast.Return))
+    function = parents[verdict]
+    require(isinstance(function, ast.FunctionDef) and function in tree.body
+            and not function.decorator_list and plain_parameter(function, check.left))
+    # The one policy consumer must reject a failed check at the observed decision.
+    use, = [n for n in nodes if named(n, function.name)]
+    call = parents[use]
+    require(isinstance(call, ast.Call) and call.func is use and not call.keywords
+            and call.lineno == 118)
+    raw, = call.args
+    neg = parents[call]
+    require(isinstance(neg, ast.UnaryOp) and isinstance(neg.op, ast.Not))
+    decision = parents[neg]
+    if isinstance(decision, ast.BoolOp) and isinstance(decision.op, ast.Or):
+        decision = parents[decision]
+    require(deny_branch(decision))
+    scope = parents[decision]
+    if isinstance(raw, ast.Name):
+        binding, = [n for n in ast.walk(scope) if named(n, raw.id) and isinstance(n.ctx, ast.Store)]
+        origin = parents[binding]
+        require(isinstance(origin, ast.Assign) and parents[origin] is scope
+                and origin.lineno < decision.lineno and message_field(origin.value))
+    else:
+        require(message_field(raw))
+    facts.update(table=assignment.lineno, gate=check.lineno, denial=decision.lineno)
+    # AST columns count UTF-8 bytes. Insert after the final literal, retaining
+    # comments, indentation, CRLF, Unicode and a possible trailing comma.
+    last = body.elts[-1]
+    lines = source.encode().split(b"\n")
+    pos = sum(len(line)+1 for line in lines[:last.end_lineno-1]) + last.end_col_offset
+    candidate = insert(source, len(source.encode()[:pos].decode()))
+    body.elts.extend(ast.Constant(value=url) for url in GIFS)
+    require(ast.dump(tree) == ast.dump(ast.parse(candidate.decode())))
+    return candidate
+
+
 # Recognize only simple, named, all-literal HTTPS collections. No source execution.
 JS = re.compile(r"(?m)^[ \t]*const[ \t]+[a-zA-Z_$][\w$]*[ \t]*=[ \t]*(?:new\s+Set\s*\(\s*)?\[")
 PYTHON = re.compile(r"(?m)^[ \t]*[a-zA-Z_]\w*[ \t]*=[ \t]*[\[({]")
