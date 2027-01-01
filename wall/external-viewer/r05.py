@@ -324,6 +324,55 @@ def structure(tokens):
     return pairs, scopes
 
 
+def worker_read(line, table, facts):
+    """Only accept a secondary read whose result cannot change with the five additions."""
+    # A literal membership probe must keep its answer. Never accept an alias,
+    # size assertion, mutation, second dynamic policy or arbitrary method.
+    if (len(line) == 10 and line[0] == "const" and line[2:7] == ("=", table, ".", "has", "(")
+            and line[8:] == (")", ";") and line[7][0] in "'\"" and "\\" not in line[7]
+            and line[7][1:-1] not in GIFS):
+        facts["secondary"] = "fixed membership unchanged"
+        return
+
+    # A Set of origins/host names derived from the URL list stays identical.
+    # Each GIF has the same scheme and authority as an existing still. A
+    # sequence, count, full path or arbitrary callback would not be equivalent.
+    require(line[:1] == ("const",) and line[2:6] == ("=", "new", "Set", "(")
+            and line[-2:] == (")", ";"))
+    inner = line[6:-2]
+    prefix, = [p for p in (
+        ("[", ".", ".", ".", table, "]", ".", "map", "("),
+        ("Array", ".", "from", "(", table, ")", ".", "map", "("),
+        ("Array", ".", "from", "(", table, ","),
+    ) if inner[:len(p)] == p]
+    callback = inner[len(prefix):]
+    param, attr = callback[-5], callback[-2]
+    require(IDENT.fullmatch(param) and attr in ("origin", "hostname", "host"))
+    require(callback[:-9] in ((param,), ("(", param, ")"))
+            and callback[-9:] == ("=>", "new", "URL", "(", param, ")", ".", attr, ")"))
+    require(all(any(url.split("/")[:3] == still.split("/")[:3] for still in STILLS)
+                for url in GIFS))
+    facts["secondary"] = "unchanged " + attr + " set"
+
+
+def dialog_gate(line, table, raw):
+    # The UI reports availability first, then checks it again on trusted click.
+    available, state, label, click = map(line, (16, 17, 18, 28))
+    require(len(raw) == 3 and raw[1] == "." and IDENT.fullmatch(raw[0])
+            and IDENT.fullmatch(raw[2]) and raw[2] != "href")
+    flag = available[1]
+    require(available == ("const", flag, "=", table, ".", "has", "(", *raw, ")", ";"))
+    disabled, busy, dialog = state[:3], state[4], state[7:10]
+    require(disabled[1] == dialog[1] == "." and IDENT.fullmatch(busy)
+            and state == (*disabled, "=", busy, "||", "!", *dialog, "||", "!", flag, ";"))
+    require(label[1] == "." and label[3:6] == ("=", flag, "?") and label[7] == ":")
+    require(click[:8] == ("if", "(", "!", click[3], ".", "isTrusted", "||", "!")
+            and click[8:13] == (*dialog, "||", "!")
+            and click[14:18] == (".", "userActivation", ".", "isActive")
+            and click[18:] == ("||", *disabled, "||", busy, "||", "!", table,
+                               ".", "has", "(", *raw, ")", ")", "return", ";"))
+
+
 def js_gate(role, source, facts):
     rows, t, kinds, offsets = zip(*lex(source))
     require("unknown" not in kinds and not any(s.startswith("`") and "${" in s for s in t))
@@ -369,13 +418,43 @@ def js_gate(role, source, facts):
                 and "\\" not in t[i] for i in literals))
     require(len(literals) == 19 and camera_values([t[i][1:-1] for i in literals]))
     facts["table"] = decl_line
-    facts["table_references"] = [rows[i] for i in refs(name) if i != decl+1][:8]
-    use, = [i for i in refs(name) if i != decl+1]
+    uses = [i for i in refs(name) if i != decl+1]
+    facts["table_references"] = [rows[i] for i in uses[:8]]
+    installed = len(uses) == 2
+    if installed:
+        require(facts["table_references"] == ([3, 8] if role == "worker" else [16, 28]))
+        def line(n):
+            return tuple(token for row, token in zip(rows, t) if row == n)
+        use = uses[1]
+    else:
+        use, = uses
     require(first <= rows[use] <= last and t[use+1:use+4] == (".", "has", "("))
     end = pairs[use+3]
     raw = t[use+4:end]
     facts["gate"] = rows[use]
-    if t[use-1] == "!":
+    if installed and role == "worker":
+        # The Set rejection sits inside the two-argument sender validator.
+        guard, _ = rejecting_if(use, end)
+        require(len(raw) == 3 and raw[1:] == (".", "url")
+                and t[guard:guard+5] == ("if", "(", "!", raw[0], "||")
+                and t[end+1:end+5] == (")", "return", "false", ";"))
+        call = line(16)
+        validator, sender = call[3], call[7]
+        require(call[:10] == ("if", "(", "!", validator, "(", raw[0], ",", sender, ")", ")"))
+        body = scopes[guard][-1]
+        params = ("(", raw[0], ",", sender, ")")
+        require(t[body] == "{" and (t[body-7:body] == ("function", validator, *params)
+                or t[body-9:body] == ("const", validator, "=", *params, "=>")))
+        definition, check = refs(validator)
+        require(definition < guard and rows[check] == 16 and check > pairs[body])
+        end = pairs[check+1]
+        facts["secondary"] = "unverified"
+        worker_read(line(3), name, facts)
+    elif installed:
+        dialog_gate(line, name, raw)
+        facts["availability"] = 16
+        check = use
+    elif t[use-1] == "!":
         check = use
     else:
         # A pure positive membership return in a named helper. Require one
@@ -424,9 +503,9 @@ def js_gate(role, source, facts):
         origin = t[binding+2:t.index(";", binding)]
         facts["input"] = rows[binding]
     if role == "content1":
-        require(len(origin) == 6 and IDENT.fullmatch(origin[0])
+        require(installed or (len(origin) == 6 and IDENT.fullmatch(origin[0])
                 and origin[1:4] == (".", "getAttribute", "(")
-                and origin[4] in ('"href"', "'href'") and origin[5] == ")")
+                and origin[4] in ('"href"', "'href'") and origin[5] == ")"))
         trusted, = refs("isTrusted")
         require(rows[trusted] == 28 and t[trusted-1] == ".")
         gesture, done = rejecting_if(trusted-2, trusted)
@@ -441,6 +520,8 @@ def js_gate(role, source, facts):
     require(send > rejected and scopes[send] == scopes[guard]
             and t[send-4:send] == ("chrome", ".", "runtime", ".") and t[send+1] == "(")
     require(role != "worker" or rows[send] == 17)
+    if installed:
+        require(rows[send] == (17 if role == "worker" else 30))
     # Require a literal message argument with one unambiguous URL field.
     start = send+2 if role == "content1" else send+4
     require(t[start] == "{" and (role == "content1" or t[start-1] == ","))
@@ -448,6 +529,8 @@ def js_gate(role, source, facts):
             and scopes[i][-1] == start]
     require(all(IDENT.fullmatch(t[i]) and t[i+1] in (":", ",", "}") for i in keys))
     fields = [i for i in keys if t[i] == "url"]
+    if installed:
+        require(len(keys) == (1 if role == "worker" else 2))
     field, = fields
     if t[field+1] == ":":
         require(t[field+2:field+2+len(raw)] == raw and t[field+2+len(raw)] in ("}", ","))
@@ -463,16 +546,16 @@ WORDS = frozenset("""
 if elif else return raise in not or and def try except True False None set frozenset
 list tuple dict get strip lower urlsplit urlparse function const var let new Set has
 includes URL getAttribute href url isTrusted trim toLowerCase sendMessage sendNativeMessage
-true false null
+true false null size add delete clear forEach from Array map origin hostname host values keys entries
 """.split())
 OPERATORS = frozenset("""
 ( ) [ ] { } ; , : . = ! ? + - * % < > | & ~ === !== == != => || && ?. ??
 """.split())
 
 
-def outline(role, source):
+def outline(role, source, focus=None):
     names, result = {}, {}
-    rows = WINDOWS[role]
+    rows = focus or WINDOWS[role]
     if role == "host":
         stream = tokenize.generate_tokens(io.StringIO(source).readline)
         tokens = ((tok.start[0], tok.string,
@@ -519,7 +602,8 @@ def analyze(files):
             changes[role] = changed
         except (ValueError, IndexError, KeyError, SyntaxError, RecursionError):
             if role in EDIT:
-                facts["structure"] = outline(role, source)
+                focus = (3,) if facts.get("secondary") == "unverified" else None
+                facts["structure"] = outline(role, source, focus)
     return reports, changes if all(f["status"] != "unsupported" for f in reports.values()) else {}
 
 

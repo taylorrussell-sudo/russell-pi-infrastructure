@@ -200,6 +200,43 @@ def javascript(role):
     })
 
 
+def installed_js(role):
+    # Only the reported shapes are reproduced. Line 3 is an explicitly
+    # synthetic example of a provably unchanged projection.
+    table = "const permits = new Set(" + json.dumps(OLD) + ");"
+    if role == "worker":
+        return numbered(role, {
+            1: table,
+            3: "const origins = new Set([...permits].map(url => new URL(url).origin));",
+            7: "function validate(message, sender) {",
+            8: "  if (!message || Object.keys(message).sort().join(',') !== 'type,url' || "
+               "message.type !== 'open' || !permits.has(message.url)) return false;",
+            9: "  if (sender.id !== 'synthetic') return false;",
+            10: "  if (sender.frame !== 1) return false;",
+            11: "  if (sender.origin !== 'https://wall.example') return false;",
+            12: "  return origins.has(new URL(message.url).origin);",
+            13: "}",
+            15: "function worker(message, sender, reply) {",
+            16: "  if (!validate(message,sender)) {reply({ok:false,reason:'denied'});return false;}",
+            17: "  chrome.runtime.sendNativeMessage('SYNTHETIC_HOST',{url:message.url}, reply);",
+            18: "}",
+        }, "\r\n")
+    return numbered(role, {
+        4: table,
+        15: "function refresh() {",
+        16: "  const available = permits.has(address.value);",
+        17: "  button.disabled = busy || !dialog.open || !available;",
+        18: "  label.textContent = available ? 'Open' : 'Denied';",
+        19: "}",
+        27: "function click(event) {",
+        28: "  if (!event.isTrusted || !dialog.open || !navigator.userActivation.isActive || "
+            "button.disabled || busy || !permits.has(address.value)) return;",
+        29: "  busy = true;",
+        30: "  chrome.runtime.sendMessage({type:'open',url:address.value}, reply);",
+        31: "}",
+    })
+
+
 class Change(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -444,6 +481,101 @@ class Change(unittest.TestCase):
                 self.assertEqual(result,{"url":raw,"profile":"disposable"} if messages else None)
                 self.assertIs(windows[0],view)
                 self.assertEqual(windows,[{"camera":4,"modal":True,"scroll":182,"focus":"origin"}])
+
+    def observed_files(self):
+        for role in r05.EDIT:
+            raw = installed_host() if role == "host" else installed_js(role)
+            self.data[role] = raw
+            (self.root/role).write_bytes(raw)
+            self.pins[role] = hashlib.sha256(raw).hexdigest()
+        return r05.baseline(self.pins,*self.paths)
+
+    def test_observed_stage_and_rollback(self):
+        files = self.observed_files()
+        result = self.run_tool()
+        self.assertEqual(result.returncode,0,result.stdout)
+        roles = json.loads(result.stdout)["roles"]
+        self.assertEqual(roles["worker"]["secondary"],"unchanged origin set")
+        self.assertEqual(roles["worker"]["table_references"],[3,8])
+        self.assertEqual(roles["content1"]["table_references"],[16,28])
+        self.assertEqual(roles["host"]["validated_return"],60)
+        self.assertEqual(r05.baseline(self.pins,*self.paths),files)
+        for role in r05.EDIT:
+            candidate, mode = r05.read(self.out/(role+".candidate"))
+            self.assertEqual((undo(candidate),mode),files[role])
+            self.assertEqual(r05.read(self.out/(role+".original")),files[role])
+            shutil.copy2(self.out/(role+".candidate"),self.root/role)
+        for role in ("launcher","manifest","content2"):
+            self.assertEqual(r05.read(self.root/role),files[role])
+        for role in r05.EDIT:
+            shutil.copy2(self.out/(role+".original"),self.root/role)
+        self.assertEqual(r05.baseline(self.pins,*self.paths),files)
+
+    def test_unknown_secondary_operation_reports_only_line_three(self):
+        self.observed_files()
+        worker = self.data["worker"].splitlines(keepends=True)
+        worker[2] = b"const PRIVATE_SENTINEL = permits.size;\r\n"
+        changed = b"".join(worker)
+        (self.root/"worker").write_bytes(changed)
+        result = self.run_tool(pins=dict(self.pins,worker=hashlib.sha256(changed).hexdigest()))
+        self.assertEqual(result.returncode,2)
+        report = json.loads(result.stdout)["roles"]
+        self.assertEqual(report["worker"]["secondary"],"unverified")
+        self.assertEqual(list(report["worker"]["structure"]),["3"])
+        self.assertIn("size",report["worker"]["structure"]["3"])
+        self.assertEqual(report["content1"]["status"],"matched")
+        self.assertEqual(report["host"]["status"],"matched")
+        self.assertFalse(self.out.exists())
+
+    def test_refuse_secondary_mutations_escapes_and_changed_results(self):
+        worker = installed_js("worker").decode().splitlines()
+        for operation in ("permits.clear();", "permits.delete('x');", "permits.add('x');",
+                          "const alias = permits;", "inspect(permits);", "const n = permits.size;",
+                          "const probe = permits.has(message.url);",
+                          "const origins = [...permits].map(x=>new URL(x).origin);",
+                          "const origins = new Set([...permits].map(x=>new URL(x).pathname));",
+                          "const origins = new Set([...permits].map(x=>new URL(other).host));"):
+            worker[2] = operation
+            with self.subTest(operation=operation), self.assertRaises(ValueError):
+                r05.js_gate("worker","\n".join(worker),{})
+        for operation in ("const probe = permits.has('fixed');",
+                          "const sites = new Set(Array.from(permits).map((x)=>new URL(x).host));",
+                          "const sites = new Set(Array.from(permits, x=>new URL(x).hostname));"):
+            worker[2] = operation
+            source = "\n".join(worker)
+            with self.subTest(operation=operation):
+                self.assertEqual(undo(r05.js_gate("worker",source,{})),source.encode())
+
+    def test_installed_guard_mismatches_fail_closed(self):
+        files = self.observed_files()
+        for role, old, new in (
+            ("worker","!permits.has","permits.has"),
+            ("worker","!validate(message,sender)","!validate(other,sender)"),
+            ("worker","!validate(message,sender)","validate(message,sender)"),
+            ("worker","url:message.url","url:message.href"),
+            ("worker","{url:message.url}","{url:message.url,extra:true}"),
+            ("content1","available = permits.has(address.value)","available = permits.has(other.value)"),
+            ("content1","!permits.has(address.value)","!permits.has(address.href)"),
+            ("content1","url:address.value","url:address.other"),
+            ("content1","!available;","available;"),
+            ("content1","!event.isTrusted","event.isTrusted"),
+            ("content1","!navigator.userActivation.isActive","true"),
+            ("content1","button.disabled || busy","button.disabled && busy"),
+            ("content1","!dialog.open","dialog.open"),
+        ):
+            raw, mode = files[role]
+            self.assertIn(old.encode(),raw)
+            with self.subTest(role=role,old=old):
+                altered = raw.replace(old.encode(),new.encode())
+                self.assertFalse(r05.analyze({**files,role:(altered,mode)})[1])
+        for role in r05.EDIT:
+            raw, mode = files[role]
+            for substitute in ("", ', "https://extra.example/"'):
+                altered = raw.replace((', "'+OLD[-1]+'"').encode(),
+                                      substitute.encode() if not substitute else
+                                      (', "'+OLD[-1]+'"'+substitute).encode())
+                with self.subTest(role=role,substitute=substitute):
+                    self.assertFalse(r05.analyze({**files,role:(altered,mode)})[1])
 
     def test_mobile_contract(self):
         path = Path(__file__).resolve().parents[1]/"whitewater-access/frontend/russell-wall-whitewater.js"
