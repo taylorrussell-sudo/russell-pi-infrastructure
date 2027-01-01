@@ -127,6 +127,7 @@ class Peer(BaseHTTPRequestHandler):
             iframe{border:none;display:block;width:100%;height:1000px}
             footer{display:flex;justify-content:center;gap:45px;align-items:center;height:80px}
             b{color:#97eedb}</style><iframe src="'''+self.child+'''"></iframe>
+            <div style="pointer-events:none;position:fixed;top:0;left:0;width:3px;height:3px;background:#67cda9"></div>
             <footer>Russell Wall &nbsp; / &nbsp; Synthetic lab &nbsp; · &nbsp; 1920 × 1080
             <b>Whitewater</b> &nbsp; External Viewer 0.6.0</footer>''').encode()
         elif self.path == "/mountain/":
@@ -204,11 +205,14 @@ def chrome(root, url, extension=True):
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+OFFSET = (0,0)
+
+
 def tap(control):
     wait(lambda: control in Peer.obs)
     x, y = Peer.obs[control]
     assert 0 < x < 1920 and 0 < y < 1000, (control, x, y)
-    display.click(x, y)
+    display.click(x+OFFSET[0], y+OFFSET[1])
     time.sleep(.18)
 
 

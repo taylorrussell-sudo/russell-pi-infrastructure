@@ -11,7 +11,7 @@ import time
 
 import wall
 import native_lab
-from fixture import ROOT, PARENT, source
+from fixture import ROOT, PARENT
 
 MOCK = """
 (() => {
@@ -69,7 +69,12 @@ def cameras(rev,root):
     wait, tap, shot = wall.wait, wall.tap, wall.shot
     wait(lambda:"history" in obs() and "enlargeGallery" in obs(),15)
     time.sleep(.6)
-    print("Gallery",obs(),flush=True)
+    image = wall.display.grab()
+    markers = [(x,y) for y in range(180) for x in range(60)
+               if image.getpixel((x,y))[:3] == (103,205,169)]
+    if markers:
+        wall.OFFSET = markers[0]
+    print("Gallery",obs(),wall.OFFSET,flush=True)
     assert obs()["calls"] == "" and not obs()["fallback"]
     if rev == wall.NEW:
         tap("overview")
@@ -110,8 +115,10 @@ def cameras(rev,root):
         wait(wall.active)
         time.sleep(1.6)
         assert wall.active()
+        wall.shot("covered")
         native_lab.close(guest)
     time.sleep(.7)
+    shot("06-return")
     assert obs().get("blurred")=="yes" and "abandoned" not in obs()
     print("Return",obs(),flush=True)
     assert obs()["calls"]=="lodge,weatherstick" and obs()["modal"] and obs()["focus"]=="4"
