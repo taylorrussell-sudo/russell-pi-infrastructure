@@ -86,10 +86,12 @@ WINDOWS = {"worker": (1, *range(8, 19)), "content1": (4, *range(16, 36)),
            "host": (12, 13, 14, *range(56, 62), *range(115, 121))}
 
 
+ADDITION = "".join(", " + json.dumps(url) for url in GIFS).encode()
+
+
 def insert(source, pos):
     # A single insertion before the original separator or closing bracket.
-    extra = "".join(", " + json.dumps(url) for url in GIFS)
-    return (source[:pos] + extra + source[pos:]).encode()
+    return source[:pos].encode() + ADDITION + source[pos:].encode()
 
 
 def camera_values(values):
@@ -140,6 +142,45 @@ def deny_branch(node):
             isinstance(last.value, ast.Constant) and last.value.value in (False, None)))
 
 
+def validated_field(tree, check, parents, facts):
+    """r05 rejects a bad one-field message before returning its exact URL."""
+    condition = parents[check]
+    denial = parents[condition]
+    function = parents[denial]
+    require(isinstance(function, ast.FunctionDef) and function in tree.body
+            and function.lineno == 57 and not function.decorator_list)
+    arg, = function.args.args
+    message = arg.arg
+    table = check.comparators[0].id
+    expected = ast.parse(
+        f"not isinstance({message}, dict) or set({message}) != {{'url'}} or "
+        f"not isinstance({message}['url'], str) or {message}['url'] not in {table}",
+        mode="eval").body
+    require(ast.dump(condition) == ast.dump(expected))
+    guard, result = function.body
+    require(guard is denial and deny_branch(guard) and isinstance(guard.body[0], ast.Raise)
+            and guard.body[0].lineno == 59 and isinstance(result, ast.Return)
+            and result.lineno == 60 and ast.dump(result.value) == ast.dump(check.left))
+    require(any(isinstance(n, ast.Call) and named(n.func, function.name) for n in ast.walk(tree)))
+
+    # The later rejection checks the native caller, independently of the URL.
+    entry, = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.lineno == 115]
+    payload, caller, launch = entry.args.args
+    setup, validate, dispatch = entry.body
+    require(isinstance(setup, ast.Expr) and isinstance(setup.value, ast.Call)
+            and deny_branch(validate) and isinstance(validate.body[0], ast.Raise)
+            and validate.body[0].lineno == 118)
+    test = validate.test
+    require(isinstance(test, ast.Compare) and len(test.ops) == 1
+            and isinstance(test.ops[0], ast.NotEq) and named(test.left, caller.arg)
+            and isinstance(test.comparators[0], ast.Name) and test.comparators[0].id != caller.arg)
+    require(isinstance(dispatch, ast.Return) and dispatch.lineno == 119
+            and isinstance(dispatch.value, ast.Call) and not dispatch.value.keywords)
+    data, guest = dispatch.value.args
+    require(named(data, payload.arg) and named(guest, launch.arg))
+    facts.update(gate=58, denial=59, validated_return=60, caller_denial=118)
+
+
 def host_gate(source, facts):
     tree = ast.parse(source)
     parents = {child: n for n in ast.walk(tree) for child in ast.iter_child_nodes(n)}
@@ -163,7 +204,7 @@ def host_gate(source, facts):
     facts["membership"] = [n.lineno for n in nodes if isinstance(n, ast.Compare)
                            and any(isinstance(op, (ast.In, ast.NotIn)) for op in n.ops)][:16]
     (body, values), = collections
-    require(len(values) == len(body.elts) and body.lineno <= 13 <= body.end_lineno
+    require(len(values) == len(body.elts) == 19 and body.lineno <= 13 <= body.end_lineno
             and not facts["camera_mapping"])
     parent = parents[body]
     assignment = parents[parent] if isinstance(parent, ast.Call) else parent
@@ -179,8 +220,28 @@ def host_gate(source, facts):
     ref, = [n for n in nodes if named(n, target.id) and n is not target]
     check = parents[ref]
     facts["table_reference"] = ref.lineno
-    require(isinstance(check, ast.Compare) and check.comparators == [ref]
-            and isinstance(check.ops[0], ast.In) and check.lineno in (58, 59))
+    require(isinstance(check, ast.Compare) and check.comparators == [ref])
+    if isinstance(check.ops[0], ast.NotIn):
+        require(check.lineno == 58 and assignment.lineno == 13 and isinstance(body, ast.List)
+                and isinstance(parent, ast.Call) and named(parent.func, "frozenset"))
+        validated_field(tree, check, parents, facts)
+        facts["table"] = assignment.lineno
+    else:
+        positive_membership(check, parents, nodes, tree, assignment, facts)
+
+    # AST columns count UTF-8 bytes. Insert after the final literal, retaining
+    # comments, indentation, CRLF, Unicode and a possible trailing comma.
+    last = body.elts[-1]
+    lines = source.encode().split(b"\n")
+    pos = sum(len(line)+1 for line in lines[:last.end_lineno-1]) + last.end_col_offset
+    candidate = insert(source, len(source.encode()[:pos].decode()))
+    body.elts.extend(ast.Constant(value=url) for url in GIFS)
+    require(ast.dump(tree) == ast.dump(ast.parse(candidate.decode())))
+    return candidate
+
+
+def positive_membership(check, parents, nodes, tree, assignment, facts):
+    require(isinstance(check.ops[0], ast.In) and check.lineno in (58, 59))
     test = check
     if isinstance(parents[test], ast.BoolOp) and isinstance(parents[test].op, ast.Or):
         test = parents[test]
@@ -222,15 +283,6 @@ def host_gate(source, facts):
                 and any(named(arg, raw.id) for arg in ast.walk(n))
                 for n in ast.walk(scope)))
     facts.update(table=assignment.lineno, gate=check.lineno, denial=decision.lineno)
-    # AST columns count UTF-8 bytes. Insert after the final literal, retaining
-    # comments, indentation, CRLF, Unicode and a possible trailing comma.
-    last = body.elts[-1]
-    lines = source.encode().split(b"\n")
-    pos = sum(len(line)+1 for line in lines[:last.end_lineno-1]) + last.end_col_offset
-    candidate = insert(source, len(source.encode()[:pos].decode()))
-    body.elts.extend(ast.Constant(value=url) for url in GIFS)
-    require(ast.dump(tree) == ast.dump(ast.parse(candidate.decode())))
-    return candidate
 
 
 # Narrow JS recognizer, not a general JS parser. Comments and quoted text
@@ -315,7 +367,7 @@ def js_gate(role, source, facts):
     require(all(t[i] == "," for i in range(decl+8, close, 2)))
     require(all(kinds[i] == "string" and t[i][0] in "'\"" and t[i][1:].startswith("https://")
                 and "\\" not in t[i] for i in literals))
-    require(camera_values([t[i][1:-1] for i in literals]))
+    require(len(literals) == 19 and camera_values([t[i][1:-1] for i in literals]))
     facts["table"] = decl_line
     facts["table_references"] = [rows[i] for i in refs(name) if i != decl+1][:8]
     use, = [i for i in refs(name) if i != decl+1]
@@ -461,6 +513,7 @@ def analyze(files):
                 changed = host_gate(source, facts)
             else:
                 changed = js_gate(role, source, facts)
+            require(changed.count(ADDITION) == 1 and changed.replace(ADDITION, b"", 1) == files[role][0])
             require(all(changed.count(url.encode()) == 1 for url in GIFS))
             facts["status"] = "matched"
             changes[role] = changed

@@ -17,7 +17,9 @@ BASE = "https://webcams.skiwhitewater.com/webcams/"
 KEYS = ("lodge", "summit", "raven", "glory", "weatherstick")
 EXPECTED = [BASE+"time-lapse/"+key+".gif" for key in KEYS]
 OLD = [BASE+key+"/current.jpg" for key in KEYS] + [
-    "https://calendar.example/weather", "https://avalanche.example/en/map"]
+    "https://calendar.example/weather", "https://avalanche.example/en/map",
+    *(f"https://calendar.example/weather/{i}" for i in range(12))]
+
 
 def negatives():
     for u in EXPECTED:
@@ -56,6 +58,71 @@ def host_source(**changes):
     }
     lines.update({int(k): v for k, v in changes.items()})
     return numbered("host", lines, "\r\n")
+
+
+def installed_host():
+    # Synthetic equivalents of the reported field validator and separate caller check.
+    return numbered("host", {
+        1: "#!/usr/bin/python3",
+        12: "CALLER = 'synthetic'",
+        13: "permitted = frozenset(" + json.dumps(OLD) + ")",
+        57: "def checked(message):",
+        58: "    if (not isinstance(message, dict) or set(message) != {'url'} or "
+            "not isinstance(message['url'], str) or message['url'] not in permitted):",
+        59: "        raise ValueError('refused')",
+        60: "    return message['url']",
+        95: "def handle(message, launch):",
+        96: "    return launch(checked(message))",
+        114: "def setup(): pass",
+        115: "def launch(message, caller, guest=None):",
+        116: "    setup()",
+        117: "    if caller != CALLER:",
+        118: "        raise ValueError('caller')",
+        119: "    return handle(message, guest)",
+    }, "\r\n")
+
+
+class NativeField(unittest.TestCase):
+    def test_validated_field_and_independent_caller(self):
+        original = installed_host()
+        facts = {}
+        candidate = r05.host_gate(original.decode(), facts)
+        self.assertEqual(undo(candidate), original)
+        self.assertEqual((facts["gate"],facts["caller_denial"]), (58,118))
+        for source in (original, candidate):
+            scope = {}
+            exec(source, scope)
+            valid = OLD + (EXPECTED if source == candidate else [])
+            self.assertEqual(scope["permitted"], frozenset(valid))
+            calls = []
+            for url in valid:
+                scope["launch"]({"url":url}, "synthetic", calls.append)
+            self.assertEqual(calls, valid)
+            for url in OLD + EXPECTED:
+                with self.assertRaises(ValueError):
+                    scope["launch"]({"url":url}, "other", calls.append)
+            bad = list(negatives()) + ["", False, 0, {}, [], None, [EXPECTED[0]]]
+            if source == original:
+                bad += EXPECTED
+            for message in [None, [], {}, {"href":OLD[0]}, {"url":OLD[0],"extra":True},
+                            *({"url":url} for url in bad)]:
+                with self.assertRaises(ValueError):
+                    scope["launch"](message, "synthetic", calls.append)
+            self.assertEqual(calls, valid)
+
+    def test_reject_different_field_polarity_schema_and_caller(self):
+        original = installed_host().decode()
+        for old, new in (("not in permitted","in permitted"),
+                         ("not in permitted","not in other"),
+                         ("set(message) !=", "set(message) =="),
+                         ("message['url'] not", "message['url'].strip() not"),
+                         ("return message['url']", "return message['other']"),
+                         ("return message['url']", "return message['url'].lower()"),
+                         ("raise ValueError('refused')", "return False"),
+                         ("caller !=", "caller =="), ("handle(message, guest)", "handle(caller, guest)"),
+                         ("checked(message))", "message['url'])")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                r05.host_gate(original.replace(old,new),{})
 
 
 class HostGate(unittest.TestCase):
