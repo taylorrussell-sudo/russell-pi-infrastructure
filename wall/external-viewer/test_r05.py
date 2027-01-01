@@ -1,12 +1,12 @@
 """Synthetic tables only. No installed sources, browser, guest process or network."""
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -18,19 +18,6 @@ KEYS = ("lodge", "summit", "raven", "glory", "weatherstick")
 EXPECTED = [BASE+"time-lapse/"+key+".gif" for key in KEYS]
 OLD = [BASE+key+"/current.jpg" for key in KEYS] + [
     "https://calendar.example/weather", "https://avalanche.example/en/map"]
-ROWS = ",\r\n  ".join(json.dumps(value) for value in OLD)
-JS = ('const permitted = new Set([\r\n  '+ROWS+',\r\n]);\r\n'
-      'function request(raw, trusted, frame) {\r\n'
-      '  return trusted && frame && permitted.has(raw);\r\n}\r\n').encode()
-PY = ('''#!/usr/bin/python3
-permitted = {
-  '''+ROWS+'''
-}
-def launch(raw, caller, guest):
-    if caller and raw in permitted:
-        return guest(raw)
-''').encode()
-
 
 def negatives():
     for u in EXPECTED:
@@ -110,17 +97,46 @@ def undo(candidate):
     return candidate.replace(added, b"", 1)
 
 
+def javascript(role):
+    table = "const permits = new Set([" + ", ".join(map(json.dumps, OLD)) + ",]);"
+    if role == "worker":
+        return numbered(role, {
+            1: table,
+            8: "function policy(raw) { if (permits.has(raw)) return true;",
+            9: "  return false; }",
+            10: "function worker(message, frame) {",
+            11: "  const target = message.url;",
+            12: "  if (!frame || !policy(target)) { return false; }",
+            17: "  chrome.runtime.sendNativeMessage('SYNTHETIC_HOST', {url:target});",
+            18: "}",
+        }, "\r\n")
+    return numbered(role, {
+        4: table,
+        16: "const policy = (x) => permits.has(x);",
+        26: "function click(event, anchor) {",
+        27: "  const target = anchor.getAttribute('href');",
+        28: "  if (!event.isTrusted || !policy(target)) return;",
+        30: "  chrome.runtime.sendMessage({url:target});",
+        31: "}",
+    })
+
+
 class Change(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
-        self.root = Path(work.name)
+        self.root = Path(work.name)/"original"
+        self.root.mkdir()
+        self.scratch = self.root.parent/"scratch"
+        self.scratch.mkdir(mode=0o700)
+        self.out = self.scratch/"ww12b-stage"
         manifest = dict(manifest_version=3, version="0.5.0", key="synthetic-only",
                         permissions=["nativeMessaging"], background={"service_worker":"worker"},
                         content_scripts=[{"js":["content2","content1"]}])
-        self.data = dict(launcher=b"test-only",manifest=json.dumps(manifest).encode(),
-                         worker=JS,content1=b"// synthetic getAttribute('href')",
-                         content2=b"// PRIVATE_SENTINEL location.href",host=PY)
+        self.data = dict(launcher=b"test-only", manifest=json.dumps(manifest).encode(),
+                         worker=javascript("worker"), content1=javascript("content1"),
+                         content2=numbered("content2",{1:"// PRIVATE_SENTINEL location.href"}),
+                         host=host_source())
         self.pins = {}
         for role, data in self.data.items():
             p = self.root/role
@@ -130,20 +146,68 @@ class Change(unittest.TestCase):
         self.paths = [self.root/k for k in ("launcher","manifest","host")]
         self.files = r05.baseline(self.pins,*self.paths)
 
-    def test_inspection_is_redacted_and_read_only(self):
-        with patch.object(r05, "PINS", self.pins), patch("getpass.getpass",side_effect=map(str,self.paths)), \
-             patch("sys.stdout", new_callable=io.StringIO) as output:
-            r05.main(["inspect"])
-        report = output.getvalue()
-        for private in [str(self.root),"PRIVATE_SENTINEL","synthetic-only","https://",*self.pins.values()]:
-            self.assertNotIn(private,report)
-        self.assertEqual([v["table_lines"] for v in json.loads(report).values()],[[1],[],[],[2]])
-        self.assertEqual(self.data,{p.name:p.read_bytes() for p in self.root.iterdir()})
+    def run_tool(self, *args, pins=None, private=False):
+        tool = Path(r05.__file__).resolve()
+        paths = list(self.paths)
+        if private:
+            copy = self.scratch/"private.py"
+            copy.write_text(tool.read_text().replace("PINS = None","PINS = "+repr(self.pins)))
+            tool = copy
+        else:
+            receipt = self.scratch/"pins"
+            receipt.write_text(json.dumps(pins or self.pins))
+            paths.append(receipt)
+        result = subprocess.run([sys.executable,"-IBS",str(tool),"stage",*args],
+                                cwd=self.scratch, capture_output=True, text=True,
+                                input="".join(str(p)+"\n" for p in paths))
+        self.assertEqual(result.stderr,"")
+        for private_text in [str(self.root),"PRIVATE_SENTINEL","synthetic-only","SYNTHETIC_HOST",
+                             "permits","policy","approved","https://",*self.pins.values()]:
+            self.assertNotIn(private_text,result.stdout)
+        return result
+
+    def test_noninteractive_rollback_and_unchanged_files(self):
+        result = self.run_tool(private=True)
+        self.assertEqual(result.returncode,0,result.stdout)
+        roles = json.loads(result.stdout)["roles"]
+        self.assertEqual(roles["content2"],{"status":"unchanged"})
+        self.assertEqual([roles[k]["gate"] for k in r05.EDIT],[8,16,58])
+        self.assertEqual(roles["content1"]["gesture"],28)
+        self.assertEqual(roles["worker"]["send"],17)
+        self.assertEqual(r05.baseline(self.pins,*self.paths),self.files)
+        self.assertEqual(stat.S_IMODE(self.out.stat().st_mode),0o700)
+        self.assertEqual({p.name for p in self.out.iterdir()},
+                         {k+"."+suffix for k in r05.EDIT for suffix in ("original","candidate")})
+        for role in r05.EDIT:
+            live = self.root/role
+            shutil.copy2(self.out/(role+".candidate"),live)
+            self.assertEqual(undo(live.read_bytes()),self.data[role])
+            self.assertEqual(stat.S_IMODE(live.stat().st_mode),self.files[role][1])
+        for role in ("launcher","manifest","content2"):
+            self.assertEqual(r05.read(self.root/role),self.files[role])
+        for role in r05.EDIT:
+            shutil.copy2(self.out/(role+".original"),self.root/role)
+        self.assertEqual(r05.baseline(self.pins,*self.paths),self.files)
+
+    def test_blocked_host_shape_sanitized_in_same_run(self):
+        host = host_source(**{"12":"PRIVATE_SENTINEL = dict.fromkeys([",
+                              "14":"])", "58":"    if raw in PRIVATE_SENTINEL:"})
+        self.paths[-1].write_bytes(host)
+        result = self.run_tool(pins=dict(self.pins,host=hashlib.sha256(host).hexdigest()))
+        self.assertEqual(result.returncode,2,result.stdout)
+        report = json.loads(result.stdout)["roles"]
+        self.assertEqual(report["worker"]["status"],"matched")
+        self.assertEqual(report["host"]["status"],"unsupported")
+        self.assertIn("in",report["host"]["structure"]["58"])
+        self.assertIn("118",report["host"]["structure"])
+        self.assertFalse(self.out.exists())
 
     def test_each_guard_and_path(self):
         for role in self.data:
             with self.assertRaises(ValueError):
                 r05.baseline(dict(self.pins,**{role:"0"*64}),*self.paths)
+        self.assertEqual(self.run_tool(pins=dict(self.pins,worker="0"*64)).returncode,1)
+        self.assertFalse(self.out.exists())
         self.paths[2].chmod(0o755)
         with self.assertRaises(ValueError):
             r05.baseline(self.pins,*self.paths)
@@ -157,77 +221,109 @@ class Change(unittest.TestCase):
         with self.assertRaises(ValueError):
             r05.baseline(self.pins,*self.paths)
 
-    def test_no_guessing_or_partial_stage(self):
-        out = self.root/"stage"
-        for bad in ([],["worker:1","host:10"],["worker:1","worker:1"],["content1:1"],["launcher:1"]):
-            with self.assertRaises(ValueError):
-                r05.stage(self.files,bad,out)
-            self.assertFalse(out.exists())
-        for data in (b"const paths = buildCameras();",JS.replace(b"lodge",b"road"),
-                     JS.replace(b"current.jpg",b"current.png"),JS+b"// "+EXPECTED[1].encode()):
-            with self.assertRaises(ValueError):
-                r05.patched("worker",data,1)
-        r05.stage(self.files,["worker:1"],out)
-        self.assertEqual(sorted(p.name for p in out.iterdir()),["worker.candidate","worker.original"])
-        with self.assertRaises(FileExistsError):
-            r05.stage(self.files,["worker:1"],out)
+    def test_no_bypass_partial_write_or_overwrite(self):
+        self.assertEqual(self.run_tool("worker:1").returncode,1)
+        self.assertFalse(self.out.exists())
+        self.scratch.chmod(0o755)
+        self.assertEqual(self.run_tool().returncode,1)
+        self.scratch.chmod(0o700)
+        with patch.object(r05,"read",side_effect=OSError), self.assertRaises(OSError):
+            r05.stage(self.files,r05.analyze(self.files)[1],self.out)
+        self.assertFalse(self.out.exists())
+        self.assertEqual(self.run_tool().returncode,0)
+        before = {p:p.read_bytes() for p in self.out.iterdir()}
+        self.assertEqual(self.run_tool().returncode,1)
+        self.assertEqual(before,{p:p.read_bytes() for p in self.out.iterdir()})
 
-    def test_only_five_additions_and_exact_restoration(self):
-        out = self.root/"stage"
-        r05.stage(self.files,["worker:1","host:2"],out)
-        self.assertEqual(r05.baseline(self.pins,*self.paths), self.files)
-        for role in ("worker","host"):
-            live = self.root/role
-            shutil.copy2(out/(role+".candidate"),live)
-            changed = live.read_bytes()
-            original = self.data[role]
-            gap = "\r\n  " if role=="worker" else "\n  "
-            additions = "".join(','+gap+'"'+url+'"' for url in EXPECTED).encode()
-            self.assertEqual(changed.replace(additions,b"",1),original)
-            self.assertEqual(changed.count(additions),1)
-            shutil.copy2(out/(role+".original"),live)
-            self.assertEqual(live.read_bytes(),original)
-            self.assertEqual(stat.S_IMODE(live.stat().st_mode),self.files[role][1])
-        self.assertEqual(r05.baseline(self.pins,*self.paths),self.files)
+    def test_ambiguous_or_unsafe_js_blocks_entire_stage(self):
+        for role, old, new in (
+            ("worker","permits.has(raw)","other.has(raw)"),
+            ("worker","permits.has(raw)","permits.has(raw.trim())"),
+            ("worker","if (permits.has(raw))","if (!permits.has(raw))"),
+            ("worker","return true","return false"),
+            ("worker","return false; }","return false; } const other = permits;"),
+            ("worker","!policy(target)","policy(target)"),
+            ("worker","!policy(target)","!policy(target) && false"),
+            ("worker","message.url;","message.url.trim();"),
+            ("worker","url:target","url:other"),
+            ("worker","return false; }","return false; } permits.add('x');"),
+            ("worker","new Set","new Map"),
+            ("worker","lodge/","road/"),
+            ("worker","function policy","// function policy"),
+            ("worker","function policy","/* "+EXPECTED[1]+" */ function policy"),
+            ("worker","sendNativeMessage","sendMessage"),
+            ("content1","anchor.getAttribute('href')","anchor.href"),
+            ("content1","!event.isTrusted","event.isTrusted"),
+            ("content1","isTrusted","trusted"),
+            ("content1","!policy(target)","!policy(other)"),
+            ("content1","!policy(target)","!policy(target.trim())"),
+            ("content1","permits.has(x)","'permits.has(x)'"),
+            ("content2","PRIVATE_SENTINEL",OLD[0]),
+        ):
+            with self.subTest(role=role, new=new):
+                raw, mode = self.files[role]
+                self.assertIn(old.encode(),raw)
+                changed = raw.replace(old.encode(),new.encode())
+                report, changes = r05.analyze({**self.files,role:(changed,mode)})
+                self.assertEqual(changes,{})
+                self.assertEqual(report[role]["status"],"unsupported")
+                self.assertNotIn("PRIVATE_SENTINEL",json.dumps(report))
 
-    def test_synthetic_worker_and_host(self):
+    def test_direct_negative_guard(self):
+        raw = javascript("worker").replace(b"function policy(raw) { if (permits.has(raw)) return true;",b"")
+        raw = raw.replace(b"  return false; }",b"").replace(b"policy(target)",b"permits.has(target)")
+        self.assertEqual(undo(r05.js_gate("worker",raw.decode(),{})),raw)
+
+    def test_synthetic_chain(self):
         self.assertEqual(list(r05.GIFS),EXPECTED)
-        bad = list(negatives())
-        values = OLD + EXPECTED + bad
+        values = OLD + EXPECTED + list(negatives()) + ["",None,False,0,[],{},[EXPECTED[0]]]
+        self.assertEqual(self.run_tool().returncode,0)
         for after in (False,True):
-            js = r05.patched("worker",JS,1) if after else JS
-            py = r05.patched("host",PY,2) if after else PY
-            # Execute only these two locally authored fixtures.
-            code = js.decode()+'''
+            suffix = ".candidate" if after else ".original"
+            # Execute only locally authored fixtures. The JS contexts model
+            # distinct isolated scripts and capture the native message.
+            code = """
+            let sent = [];
+            const chrome = {runtime:{
+              sendMessage: message => worker(message, frame),
+              sendNativeMessage: (host, message) => sent.push(message)
+            }};
+            const worker = (() => { WORKER ; return worker; })();
+            const click = (() => { CONTENT ; return click; })();
+            let frame;
             const inputs=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
-            console.log(JSON.stringify(inputs.map(u=>[request(u,true,true),
-                request(u,false,true),request(u,true,false)])));'''
+            console.log(JSON.stringify(inputs.map(raw => {
+              const invoke = (trusted,valid) => {
+                sent = []; frame = valid;
+                click({isTrusted:trusted},{getAttribute:key => key==='href'?raw:null});
+                return sent;
+              };
+              sent = []; worker({url:raw},true); const direct = sent;
+              return [invoke(true,true),invoke(false,true),invoke(true,false),direct];
+            })));
+            """.replace("WORKER",(self.out/("worker"+suffix)).read_text()).replace(
+                "CONTENT",(self.out/("content1"+suffix)).read_text())
             results = json.loads(subprocess.check_output(["node","-e",code],input=json.dumps(values).encode()))
             namespace = {}
-            exec(py,namespace)
-            launch = namespace["launch"]
-            accepted = set(OLD + (EXPECTED if after else []))
+            exec((self.out/("host"+suffix)).read_bytes(),namespace)
+            accepted = OLD + (EXPECTED if after else [])
             for raw,flags in zip(values,results,strict=True):
-                self.assertEqual(flags,[raw in accepted,False,False])
+                messages = [{"url":raw}] if raw in accepted else []
+                self.assertEqual(flags,[messages,[],[],messages])
+                if not isinstance(raw,str):
+                    continue
                 calls = []
-                self.assertIsNone(launch(raw,False,calls.append))
-                launch(raw,True,calls.append)
-                self.assertEqual(calls,[raw] if raw in accepted else [])
-
-    def test_existing_guest_return_contract_double(self):
-        # Model the existing call and return. No window or URL is actually opened.
-        for source in (PY,r05.patched("host",PY,2)):
-            namespace = {}
-            exec(source,namespace)
-            allowed = OLD if source == PY else OLD + EXPECTED
-            for target in allowed:
                 view = {"camera":4,"modal":True,"scroll":182,"focus":"origin"}
                 windows = [view]
                 def guest(url):
+                    calls.append(url)
                     windows.append({"url":url,"profile":"disposable"})
                     return windows.pop()
-                self.assertEqual(namespace["launch"](target,True,guest),
-                                 {"url":target,"profile":"disposable"})
+                launch = namespace["launch"]
+                self.assertIsNone(launch({"url":raw},False,guest))
+                result = launch({"url":raw},True,guest)
+                self.assertEqual(calls,[raw] if messages else [])
+                self.assertEqual(result,{"url":raw,"profile":"disposable"} if messages else None)
                 self.assertIs(windows[0],view)
                 self.assertEqual(windows,[{"camera":4,"modal":True,"scroll":182,"focus":"origin"}])
 

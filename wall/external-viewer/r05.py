@@ -1,13 +1,15 @@
 """Offline r05 inspection and optional staging. Never writes to the installed files."""
 import ast
-import getpass
+import io
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import sys
+import tokenize
 import warnings
 
 # The public copy takes six independent hashes from a private JSON receipt.
@@ -210,148 +212,271 @@ def host_gate(source, facts):
     return candidate
 
 
-# Recognize only simple, named, all-literal HTTPS collections. No source execution.
-JS = re.compile(r"(?m)^[ \t]*const[ \t]+[a-zA-Z_$][\w$]*[ \t]*=[ \t]*(?:new\s+Set\s*\(\s*)?\[")
-PYTHON = re.compile(r"(?m)^[ \t]*[a-zA-Z_]\w*[ \t]*=[ \t]*[\[({]")
-ENTRY = re.compile(r"""\s*(['"])(https://[a-zA-Z0-9._~:/?&=+%#-]+)\1\s*(,?)""")
+# Narrow JS recognizer, not a general JS parser. Comments and quoted text
+# cannot supply a declaration, a guard or a call. Reject ambiguous lexing.
+TOKEN = re.compile(r"""
+    (?P<skip>\s+|//[^\r\n]*|/\*[\s\S]*?\*/)
+  | (?P<string>"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`(?:\\.|[^`\\])*`)
+  | (?P<regex>/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/[a-z]*)
+  | (?P<name>[a-zA-Z_$][a-zA-Z0-9_$]*) | (?P<number>[0-9]+)
+  | (?P<op>===|!==|==|!=|=>|\|\||&&|\?\.|\?\?|\+\+|--|[{}()\[\];:,.=!?+*%<>|&~-])
+  | (?P<unknown>.)
+""", re.X)
+IDENT = re.compile(r"[a-zA-Z_$][a-zA-Z0-9_$]*")
 
 
-def tables(role, source):
-    if any(url in source for url in GIFS):
-        return
+def lex(source):
+    row = 1
+    for m in TOKEN.finditer(source):
+        if m.lastgroup != "skip":
+            yield row, m.group(), m.lastgroup, m.end()
+        row += m.group().count("\n")
+
+
+def structure(tokens):
+    # Match delimiters and record enclosing scopes before each token.
+    stack, pairs, scopes = [], {}, []
+    for i, token in enumerate(tokens):
+        scopes.append(tuple(stack))
+        if token in ("(", "[", "{"):
+            stack.append(i)
+        if token in (")", "]", "}"):
+            require(stack)
+            start = stack.pop()
+            require(tokens[start] == {")": "(", "]": "[", "}": "{"}[token])
+            pairs[start] = i
+            pairs[i] = start
+    require(not stack)
+    return pairs, scopes
+
+
+def js_gate(role, source, facts):
+    rows, t, kinds, offsets = zip(*lex(source))
+    require("unknown" not in kinds and not any(s.startswith("`") and "${" in s for s in t))
+    require(all(i and t[i-1] in ("(", "=", ",", "return", "!", "||", "&&", ":")
+                for i, kind in enumerate(kinds) if kind == "regex"))
+    pairs, scopes = structure(t)
+
+    def refs(name):
+        return [i for i, token in enumerate(t) if token == name]
+
+    def end_of_rejection(start):
+        end = pairs[start] if t[start] == "{" else t.index(";", start) + 1
+        body = t[start+1:end] if t[start] == "{" else t[start:end]
+        require(any(body[-len(tail):] == tail for tail in
+                    (("return", ";"), ("return", "false", ";"), ("return",), ("return", "false"))))
+        require("else" not in t[end:end+1] and "else" not in t[end+1:end+2])
+        return end
+
+    def rejecting_if(first, last):
+        # A standalone negated term or one top-level OR alternative.
+        require(t[first-1] == "!" and scopes[first] == scopes[last+1])
+        parent = scopes[first][-1]
+        end = pairs[parent]
+        require(t[parent-1:parent+1] == ("if", "(")
+                and (first-2 == parent or t[first-2] == "||")
+                and (last+1 == end or t[last+1] == "||")
+                and not any(t[i] in ("?", ",", "=") and scopes[i] == scopes[first]
+                            for i in range(parent+1, end)))
+        return parent-1, end_of_rejection(end+1)
+
+    decl_line, first, last = (1, 8, 13) if role == "worker" else (4, 16, 28)
+    decl, = [i for i in refs("const") if rows[i] == decl_line
+             and t[i+2:i+7] == ("=", "new", "Set", "(", "[")]
+    name = t[decl+1]
+    close = pairs[decl+6]
+    require(t[close+1] == ")" and IDENT.fullmatch(name))
+    literals = list(range(decl+7, close, 2))
+    require(all(t[i] == "," for i in range(decl+8, close, 2)))
+    require(all(kinds[i] == "string" and t[i][0] in "'\"" and t[i][1:].startswith("https://")
+                and "\\" not in t[i] for i in literals))
+    require(camera_values([t[i][1:-1] for i in literals]))
+    facts["table"] = decl_line
+    use, = [i for i in refs(name) if i != decl+1]
+    require(first <= rows[use] <= last and t[use+1:use+4] == (".", "has", "("))
+    end = pairs[use+3]
+    raw = t[use+4:end]
+    facts["gate"] = rows[use]
+    if t[use-1] == "!":
+        check = use
+    else:
+        # A pure positive membership return in a named helper. Require one
+        # direct consumer that exits on false. Never infer meaning from names.
+        require(len(raw) == 1 and IDENT.fullmatch(raw[0]))
+        if t[use-1] == "(":
+            require(t[use-2] == "if" and t[end+1] == ")")
+            after = end+2
+            if t[after] == "{":
+                after += 1
+            require(t[after:after+3] == ("return", "true", ";"))
+        else:
+            require(t[use-1] in ("return", "=>") and t[end+1] in (";", "||", "}"))
+            require(t[use-1] != "return" or rows[use-1] == rows[use])
+        # function policy(x) {...}, const policy = (x) => ... or x => ...
+        definitions = []
+        for i in refs(raw[0]):
+            if not (close < i < use):
+                continue
+            if t[i-3] == "function" and t[i-1] == "(" and t[i+1:i+3] == (")", "{"):
+                definitions.append((i-2, i+2))
+            if t[i-4] == "const" and t[i-2:i] == ("=", "(") and t[i+1:i+3] == (")", "=>"):
+                definitions.append((i-3, i+3))
+            if t[i-3] == "const" and t[i-1] == "=" and t[i+1] == "=>":
+                definitions.append((i-2, i+2))
+        (definition, body), = definitions
+        require(body == use or body in scopes[use])
+        require(not any(t[i+1] == "=" for i in refs(raw[0]) if body <= i < use))
+        check, = [i for i in refs(t[definition]) if i != definition]
+        require(check > end and t[check+1] == "(")
+        end = pairs[check+1]
+        raw = t[check+2:end]
+    guard, rejected = rejecting_if(check, end)
+    facts["denial"] = rows[guard]
+    # Demand the same unmodified binding at the gate and message boundary.
+    require(len(raw) in (1, 3) and IDENT.fullmatch(raw[0]))
+    origin = raw
+    if len(raw) == 1:
+        binding, = [i for i in refs(raw[0]) if i < guard and t[i-1] == "const" and t[i+1] == "="]
+        require(scopes[binding] == scopes[guard])
+        origin = t[binding+2:t.index(";", binding)]
+    if role == "content1":
+        require(len(origin) == 6 and IDENT.fullmatch(origin[0])
+                and origin[1:4] == (".", "getAttribute", "(")
+                and origin[4] in ('"href"', "'href'") and origin[5] == ")")
+        trusted, = refs("isTrusted")
+        require(rows[trusted] == 28 and t[trusted-1] == ".")
+        gesture, done = rejecting_if(trusted-2, trusted)
+        require(scopes[gesture] == scopes[guard])
+        rejected = max(rejected, done)
+        facts["gesture"] = rows[trusted]
+        method = "sendMessage"
+    else:
+        require(len(origin) == 3 and IDENT.fullmatch(origin[0])
+                and origin[1] == "." and origin[2] in ("url", "href"))
+        method = "sendNativeMessage"
+    send, = refs(method)
+    require(send > rejected and scopes[send] == scopes[guard]
+            and t[send-4:send] == ("chrome", ".", "runtime", ".") and t[send+1] == "(")
+    require(role != "worker" or rows[send] == 17)
+    fields = [i for i in range(send+2, pairs[send+1]) if t[i] in ("url", "href")
+              and t[i-1] in ("{", ",") and t[scopes[i][-1]] == "{"]
+    field, = fields
+    if t[field+1] == ":":
+        require(t[field+2:field+2+len(raw)] == raw and t[field+2+len(raw)] in ("}", ","))
+    else:
+        require(raw == (t[field],) and t[field+1] in ("}", ","))
+    facts["send"] = rows[send]
+    return insert(source, offsets[literals[-1]])
+
+
+# Sanitized extraction only for blocked roles. Never print source, literal
+# values, local names, exception text, file paths or digests.
+WORDS = frozenset("""
+if elif else return raise in not or and def try except True False None set frozenset
+list tuple dict get strip lower urlsplit urlparse function const var let new Set has
+includes URL getAttribute href url isTrusted trim toLowerCase sendMessage sendNativeMessage
+true false null
+""".split())
+OPERATORS = frozenset("""
+( ) [ ] { } ; , : . = ! ? + - * % < > | & ~ === !== == != => || && ?. ??
+""".split())
+
+
+def outline(role, source):
+    names, result = {}, {}
+    rows = WINDOWS[role]
     if role == "host":
-        if not re.match(r"^#![^\n]*\bpython3\b", source):
-            return
-        ast.parse(source)
-    pattern = PYTHON if role == "host" else JS
-    for start in pattern.finditer(source):
-        close = {"[":"]", "{":"}", "(":")"}[source[start.end()-1]]
-        pos = start.end()
-        values = []
-        while item := ENTRY.match(source, pos):
-            if not values:
-                gap = source[pos:item.start(1)]
-            last_quote = item.end(2)+1
-            values.append(item[2])
-            pos = item.end()
-            if not item[3]:
-                break
-        if not re.match(r"\s*"+re.escape(close), source[pos:]) or not STILLS.issubset(values):
+        stream = tokenize.generate_tokens(io.StringIO(source).readline)
+        tokens = ((tok.start[0], tok.string,
+                   {tokenize.NAME:"name", tokenize.OP:"op"}.get(tok.type, "literal"))
+                  for tok in stream if tok.type in
+                  (tokenize.NAME, tokenize.OP, tokenize.STRING, tokenize.NUMBER))
+    else:
+        tokens = ((line, text, kind) for line, text, kind, _ in lex(source))
+    for line, text, kind in tokens:
+        if line not in rows:
             continue
-        if any(values.count(still) != 1 for still in STILLS):
-            continue
-        line = source.count("\n", 0, start.start()) + 1
-        yield line, last_quote, gap
+        if kind == "name":
+            tag = text if text in WORDS else names.setdefault(text, "v"+str(len(names)+1))
+        elif kind == "op" and text in OPERATORS:
+            tag = text
+        else:
+            tag = "literal"
+        row = result.setdefault(line, [])
+        if len(row) < 48:
+            row.append(tag)
+    return {n:" ".join(row) for n, row in result.items()}
 
 
-# Output is restricted to fixed labels and line numbers. A hit is a locator, not authority.
-HINTS = {
-    "camera": r"whitewater|webcams|weatherstick|current[.]jpg",
-    "keys": r"lodge|summit|raven|glory|weatherstick",
-    "image": r"jpe?g|[.]gif|time-lapse",
-    "exact": r"\.has\(|\.includes\(|\bin\b.*(?:allow|url|site)|===.*https",
-    "constructed": r"regexp|re\.(?:match|search|fullmatch|compile)|startswith|endswith|\.test\(",
-    "parts": r"hostname|pathname|netloc|\.path\b|\.port\b|\.search\b|\.hash\b",
-    "dialog": r"external-link-address|external-link-dialog|data-lapse",
-    "query_or_fragment": r"\.(?:search|query|hash|fragment)\b",
-    "parsed": r"new\s+URL\(|urlsplit|urlparse|\.href\b|\.trim\(|\.strip\(",
-    "attribute": r"getattribute\(\s*['\"]href",
-    "decision": r"not approved|allowlist|allowed|approved|denied",
-    "gesture": r"istrusted|useractivation",
-    "transport": r"sendnativemessage|connectnative|--guest|subprocess",
-    "redirect": r"redirect|webrequest|declarativenetrequest",
-}
-
-
-def outline(lines, rows):
-    # Only emit a fixed vocabulary of operations seen near a camera rule.
-    # All literals, identifiers, comments and numbers are withheld.
-    operations = re.compile(
-        r"\b(?:if|elif|else|return|and|or|not|in|new|Set|URL|urlsplit|urlparse|"
-        r"getAttribute|href|hostname|pathname|netloc|path|search|query|hash|fragment|"
-        r"includes|has|test|match|fullmatch|startsWith|endsWith|startswith|endswith|"
-        r"lower|trim|strip|split|join|map|format)\b|===|!==|==|!=|&&|\|\|")
-    summary = {}
-    for row in rows[:8]:
-        for i in range(max(0,row-3), min(len(lines),row+2)):
-            tokens = operations.findall(lines[i])
-            if tokens:
-                summary[i+1] = " ".join(tokens[:16])
-    return summary
-
-
-def report(files):
-    result = {}
+def analyze(files):
+    reports, changes = {}, {}
     for role in SCRIPTS:
-        raw = files[role][0]
+        facts = reports[role] = {"status":"unsupported"}
+        source = files[role][0].decode()
         try:
-            source = raw.decode()
-            require("\0" not in source)
-            candidates = [line for line, _, _ in tables(role, source)]
-        except (ValueError, SyntaxError):
-            result[role] = {"manual_review": True}
-            continue
-        hits = {}
-        lines = source.splitlines()
-        for label, pattern in HINTS.items():
-            rows = [i for i,s in enumerate(lines,1) if re.search(pattern,s,re.I)]
-            if rows:
-                hits[label] = rows[:20]
-        result[role] = dict(table_lines=candidates, still_literals=sum(s in source for s in STILLS),
-                            gif_literals=sum(s in source for s in GIFS), hints=hits,
-                            nearby_ops=outline(lines, hits.get("camera", [])))
-    return result
+            require(len(source.splitlines()) == LINES[role] and "\0" not in source)
+            require(all(url not in source for url in GIFS))
+            if role == "content2":
+                require(not any(url in source for url in STILLS))
+                facts["status"] = "unchanged"
+                continue
+            require(all(source.count(url) == 1 for url in STILLS))
+            if role == "host":
+                changed = host_gate(source, facts)
+            else:
+                changed = js_gate(role, source, facts)
+            require(all(changed.count(url.encode()) == 1 for url in GIFS))
+            facts["status"] = "matched"
+            changes[role] = changed
+        except (ValueError, IndexError, KeyError, SyntaxError, RecursionError):
+            if role in EDIT:
+                facts["structure"] = outline(role, source)
+    return reports, changes if all(f["status"] != "unsupported" for f in reports.values()) else {}
 
 
-def patched(role, data, line):
-    require(role in SCRIPTS)
-    source = data.decode()
-    (pos, gap), = [(offset, gap) for row, offset, gap in tables(role, source) if row == line]
-    # Exactly one insertion. Preserve the complete original, including CRLF and final newline.
-    addition = "".join("," + gap + json.dumps(url) for url in GIFS)
-    result = source[:pos] + addition + source[pos:]
-    if role == "host":
-        ast.parse(result)
-    return result.encode()
-
-
-def stage(files, selections, out):
-    require(selections)
-    changes = {}
-    for spec in selections:
-        role, row = spec.split(":")
-        require(role in SCRIPTS and role not in changes and re.fullmatch("[1-9][0-9]*", row))
-        changes[role] = patched(role, files[role][0], int(row))
+def stage(files, changes, out):
+    require(tuple(changes) == EDIT)
+    # Exclusive creation. Leave an existing directory entirely alone.
     out.mkdir(mode=0o700, exist_ok=False)
-    for role, changed in changes.items():
-        original, mode = files[role]
-        for name, data in (("original",original),("candidate",changed)):
-            path = out/(role+"."+name)
-            with path.open("xb") as f:
-                os.fchmod(f.fileno(),mode)
-                f.write(data)
-            require(read(path) == (data,mode))
+    try:
+        for role, changed in changes.items():
+            original, mode = files[role]
+            for name, data in (("original", original), ("candidate", changed)):
+                path = out/(role+"."+name)
+                with path.open("xb") as f:
+                    os.fchmod(f.fileno(), mode)
+                    f.write(data)
+                require(read(path) == (data, mode))
+    except BaseException:
+        shutil.rmtree(out)
+        raise
 
 
 def main(args):
-    require(os.getuid() == os.geteuid() != 0)
+    require(os.getuid() == os.geteuid() != 0 and args == ["stage"])
     warnings.simplefilter("ignore")
-    warnings.simplefilter("error", getpass.GetPassWarning)
-    action, *args = args
-    require((action == "inspect" and not args) or (action == "stage" and len(args) >= 2))
-    ask = lambda label: Path(getpass.getpass(label+" (private absolute path): "))
-    pins = PINS or json.loads(read(ask("Independent six-role JSON receipt"))[0])
-    files = baseline(pins, ask("Launcher"), ask("Extension manifest"), ask("Registered host"))
-    if action == "inspect":
-        print(json.dumps(report(files), indent=2))
-    else:
-        stage(files, args[1:], Path(args[0]))
-        print("Staged only. Review each private diff before any installation.")
+    # Three private input paths via stdin, plus a receipt path for the public copy.
+    paths = [Path(line) for line in sys.stdin.read(16385).splitlines()]
+    require(len(paths) == (3 if PINS is not None else 4))
+    pins = PINS if PINS is not None else json.loads(read(paths.pop())[0])
+    scratch = Path.cwd()
+    info = scratch.stat()
+    require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700)
+    require(all(not scratch.is_relative_to(p.parent) for p in paths))
+    require(not any((p/".git").is_file() or (p/".git"/"HEAD").exists() for p in (scratch, *scratch.parents)))
+    files = baseline(pins, *paths)
+    reports, changes = analyze(files)
+    if not changes:
+        print(json.dumps({"result":"no stage", "roles":reports}, indent=2))
+        return 2
+    stage(files, changes, scratch/"ww12b-stage")
+    print(json.dumps({"result":"staged for private review only", "roles":reports}, indent=2))
+    return 0
 
 
 if __name__ == "__main__":
     try:
-        main(sys.argv[1:])
+        sys.exit(main(sys.argv[1:]))
     except (Exception, KeyboardInterrupt):
-        print("Stop. Check the private inputs, approved fingerprints and exact table locations.")
+        print("Stop. Check original inputs, expected fingerprints and fresh private scratch.")
         raise SystemExit(1)
