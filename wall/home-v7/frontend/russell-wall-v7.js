@@ -115,6 +115,18 @@ function watchTheme(card) {
   card.authority = authority;
   card.stop = authority?.subscribe?.(card.refresh);
 }
+// Preserve only the two known bare kiosk flags across dashboard navigation.
+function dockURL(path) {
+  const query = new URLSearchParams(location.search);
+  const flags = ["kiosk", "cache"].filter(key => query.get(key) === "");
+  return flags.length ? path + "?" + flags.join("&") : path;
+}
+
+// These two first-party cards calculate viewport height for the legacy dock.
+// Bound only their direct frame to the actual V7 content row. A scoped sheet
+// also covers replacement frames after a reconnect, without touching srcdoc.
+const frameBounds = new CSSStyleSheet();
+frameBounds.replaceSync(":host > iframe { max-height: 100%; }");
 class Wall extends HTMLElement {
   constructor() {
     super();
@@ -137,6 +149,17 @@ class Wall extends HTMLElement {
       }
     };
   }
+  boundFrame() {
+    const child = this.child;
+    if (!child?.matches("russell-wall-calendar,russell-wall-whitewater")) return;
+    const root = child.shadowRoot;
+    if (!root) return;
+    if (!root.adoptedStyleSheets.includes(frameBounds))
+      root.adoptedStyleSheets = [...root.adoptedStyleSheets, frameBounds];
+    this.releaseBounds = () => {
+      root.adoptedStyleSheets = root.adoptedStyleSheets.filter(s => s !== frameBounds);
+    };
+  }
   setConfig({ routes, card }) {
     if (
       !Array.isArray(routes) ||
@@ -154,6 +177,8 @@ class Wall extends HTMLElement {
     const token = (this.token = Symbol());
     const helpers = await window.loadCardHelpers();
     if (token !== this.token) return;
+    this.releaseBounds?.();
+    this.releaseBounds = null;
     this.shadowRoot.innerHTML = `<style>${base}
 
   .shell {
@@ -168,6 +193,9 @@ class Wall extends HTMLElement {
     overflow: auto;
     contain: paint;
     overscroll-behavior: contain;
+  }
+  main > :is(russell-wall-calendar, russell-wall-whitewater) {
+    height: 100%;
   }
   nav {
     display: flex;
@@ -215,16 +243,17 @@ class Wall extends HTMLElement {
       height: 22px;
     }
   }
-</style><div class="shell"><main></main><nav aria-label="Wall">${labels.map((name, i) => `<a href="${routes[i]}">${icon(name)}${name}</a>`).join("")}</nav></div>`;
+</style><div class="shell"><main></main><nav aria-label="Wall">${labels.map((name, i) => `<a href="${dockURL(routes[i])}">${icon(name)}${name}</a>`).join("")}</nav></div>`;
     this.child = helpers.createCardElement(card);
     if (this.current) this.child.hass = this.current;
     this.shadowRoot.querySelector("main").append(this.child);
+    if (this.isConnected) this.boundFrame();
     this.shadowRoot.querySelector("nav").onclick = (e) => {
       const link = e.target.closest("a");
       if (!link || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
       if (location.pathname !== link.pathname) {
-        history.pushState(null, "", link.pathname);
+        history.pushState(null, "", dockURL(link.pathname));
         window.dispatchEvent(new Event("location-changed"));
       }
     };
@@ -235,6 +264,7 @@ class Wall extends HTMLElement {
     if (this.child) this.child.hass = hass;
   }
   connectedCallback() {
+    this.boundFrame();
     this.events = new AbortController();
     for (const [node, event] of [
       [window, "resize"],
@@ -253,6 +283,8 @@ class Wall extends HTMLElement {
   disconnectedCallback() {
     this.stop?.();
     this.stop = this.authority = null;
+    this.releaseBounds?.();
+    this.releaseBounds = null;
     this.events.abort();
   }
 }
@@ -286,6 +318,14 @@ function tile([key, name], state) {
     : state?.stale
       ? "Stale"
       : "Unavailable";
+  if (key === "string") {
+    const manage = !!state?.details && known;
+    const hint = manage ? " · Manage" : "";
+    return `<div class="tile ${known && state.on ? "on" : ""}">
+      ${button("info-string", name + " " + status + hint,
+        icon(key) + `<span>${name}<small>${status}${hint}</small></span>`,
+        manage, "toggle")}</div>`;
+  }
   return `<div class="tile ${known && state.on ? "on" : ""}">
  ${button("toggle-" + key, name + " " + status, icon(key) + `<span>${name}<small>${status}</small></span>`, known, "toggle")}
  ${state?.details ? button("info-" + key, name + " details", icon("more"), true, "plain") : ""}</div>`;

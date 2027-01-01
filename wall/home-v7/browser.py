@@ -153,6 +153,8 @@ def exercise(pw):
     shot("confirmation")
     assert p.evaluate("intents") == []
     button("confirm").tap()
+    assert p.locator('[data-action="toggle-string"]').count() == 0
+    expect(button("info-string")).to_contain_text("Manage")
     button("info-string").tap()
     assert p.evaluate("intents") == ["confirm", "info-string"]
     p.get_by_label("Fixture B").check()
@@ -290,6 +292,20 @@ def exercise(pw):
     }""")
     expect(button("departure")).to_be_disabled()
     expect(p.locator(".sauna")).to_have_count(0)
+    open_home("kiosk&cache&unrelated=drop#discard")
+    for label in ("Music", "Spotify", "Chores", "Home"):
+        link = p.get_by_role("link", name=label)
+        assert link.get_attribute("href").endswith("?kiosk&cache")
+        link.tap()
+        assert p.url.endswith("?kiosk&cache")
+    p.go_back()
+    expect(p.locator("a[aria-current]")).to_have_text("Chores")
+    p.go_forward()
+    expect(p.locator("a[aria-current]")).to_have_text("Home")
+    change("model.devices.string.stale=true")
+    expect(button("info-string")).to_be_disabled()
+    assert p.evaluate("intents") == []
+    open_home("theme=dark")
     household(p)
     assert not errors, errors
     browser.close()
@@ -326,17 +342,19 @@ def household(p):
         assert frame.get_attribute("referrerpolicy") == "no-referrer"
         if name == "whitewater":
             assert frame.get_attribute("sandbox") == "allow-scripts"
-        for w, h in [(430, 932), (844, 390)]:
+        for w, h in SIZES:
             p.set_viewport_size({"width": w, "height": h})
             p.wait_for_function(
                 "h=>document.querySelector('russell-wall-v7').style.getPropertyValue('--available')===h+'px'",
                 arg=h,
             )
             assert p.locator("main").evaluate("""main=>{
-              main.scrollTop=main.scrollHeight;
+              if (main.scrollTop || main.scrollHeight > main.clientHeight+1) return false;
               const dock=main.nextElementSibling;
               const box=main.firstElementChild.shadowRoot.querySelector("iframe").getBoundingClientRect();
-              return box.bottom<=dock.getBoundingClientRect().top+1 &&
+              return box.top>=main.getBoundingClientRect().top-1 &&
+                Math.abs(box.bottom-main.getBoundingClientRect().bottom)<=1 &&
+                box.bottom<=dock.getBoundingClientRect().top+1 &&
                 main.getBoundingClientRect().bottom<=dock.getBoundingClientRect().top;
             }""")
     assert p.evaluate("requests") == [

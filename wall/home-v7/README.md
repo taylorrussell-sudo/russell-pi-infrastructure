@@ -28,8 +28,8 @@ browser profile. Never install index.html or preview.js in HA.
 * Set `sauna` to off, heating, reached, unavailable, fault, unconfigured or hidden.
   Add `safe` for 47/34 px top/bottom simulation. Omit `theme` to use the
   fixture's saved browser preference. Production schedule defaults are unknown.
-* Tap tile bodies to toggle. The separate dots open simulated brightness or
-  group editing. Tap Climate for a simulated mode selector. The thermostat
+* Tap Christmas Lights to manage its group. Other tile bodies toggle.
+  The separate dots open simulated brightness. Tap Climate for a simulated mode selector. The thermostat
   buttons use model limits. Confirmation, Warm cabin and Frost trial record
   intents only. Inspect `window.intents` in this fixture. Non-Home destinations
   are tall stand-ins. No network reads or device services back the demo.
@@ -46,8 +46,7 @@ One native ES module defines `custom:russell-wall-v7` (panel shell) and
 `custom:russell-home-layout-v7-card` (Home content). The shell takes the six
 reviewed same-dashboard pathnames in order and a single `card` object.
 It delegates creation to HA card helpers, forwards hass, and reserves a
-separate dock row outside the scrolling main area. It never searches
-HA's shadow DOM. No guest window, frame messages or new auth channels.
+separate dock row outside the scrolling main area. For the two first-party frame cards mounted directly in the shell it adopts a local frame height cap in their open roots. It never searches HA internals. No guest window, frame messages or new auth channels.
 The host theme authority remains responsible for secure distribution.
 Both elements subscribe to the existing effectiveTheme reader. Music, Spotify
 and Chores retain their content components and internal styling.
@@ -67,7 +66,7 @@ duplicate custom element definitions.
   `art` accepts only a simple local /local/ PNG, JPG or WebP path. Omit it
   without approved, publication-safe art. Device keys are UI slots.
 * `intent(id, target, hass)` handles only verified and authorized tap intents.
-  Separate toggle-* from info-*. Forward climate to existing detail UI and
+  Keep info-string management-only. Separate toggle-* from info-*. Forward climate to existing detail UI and
   minus/plus to a freshly revalidated absolute setpoint. Supply min, max,
   step and adjustable only when verified. Route confirm to the unchanged
   departure routine. Warm and frost retain their existing checks and any

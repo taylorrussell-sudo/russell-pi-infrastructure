@@ -103,7 +103,7 @@ functional restore or full rebuild. Current coverage remains unverified.
    `/config/www/russell-wall-v7.js` with approved metadata. Refuse collisions.
    Use a separately reviewed entry module for the local adapter as described
    in [README](README.md). Its single versioned import should resolve to
-   `/local/russell-wall-v7.js?v=f83682db6ba8` for this candidate. Record
+   `/local/russell-wall-v7.js?v=f10561ab69a6` for this candidate. Record
    exact final hashes after binding review and change cache keys on byte
    changes. Preserve the prior resources, order, URLs, configuration and
    metadata as a private rollback set outside served paths. Leave v6 intact.
@@ -163,7 +163,7 @@ functional restore or full rebuild. Current coverage remains unverified.
       weather and links, Whitewater native/household branches, External Viewer
       return, denial, session continuity, Music and Spotify appearance, Chores
       and other dashboards. Both frame loaders look for a sibling navbar-card.
-      V7 instead bounds scrolling outside the dock. Reject any nested touch
+      V7 caps direct Calendar and Whitewater frames to the content row. Verify that the installed cards mount directly under the shell and preserve the bare kiosk and cache flags on reload. Reject any nested touch
       trap, inaccessible frame footer or extra wall scroll before promotion.
 - [ ] Inspect local Light/Dark/Auto transitions, persistence and reset in a
       disposable profile. Check frame origin/source rejection and no leakage.
