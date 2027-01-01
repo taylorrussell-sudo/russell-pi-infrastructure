@@ -364,7 +364,7 @@ function tile([key, name], state) {
       )}</div>`;
   }
   return `<div class="tile ${known && state.on ? "on" : ""}">
- ${button("toggle-" + key, name + " " + status, icon(key) + `<span>${name}<small>${status}</small></span>`, known, "toggle")}
+ ${button("toggle-" + key, name + " " + status, icon(key) + `<span>${name}<small>${status}</small></span>`, known && state.enabled !== false, "toggle")}
  ${state?.details ? button("info-" + key, name + " details", icon("more"), true, "plain") : ""}</div>`;
 }
 function sauna(s) {

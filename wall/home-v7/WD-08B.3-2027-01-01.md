@@ -1,5 +1,7 @@
 # WD-08B.3 · Implementation handoff · 2027-01-01 UTC
 
+> Historical record. [WD-08B.4](WD-08B.4-2027-01-01.md) supersedes this procedure and retires the manual questionnaire.
+
 **Ready for independent code review. Installation remains gated on private
 contract verification.** Same PR #14, branch wd-08b-home-v7. Fetched main
 6ddb9692520643acfa27942fbac2dfc4306515d4 and fast-forwarded directly to
@@ -31,7 +33,7 @@ Whitewater 0.3.2 integration and their rollback plans are untouched.
   The shell sets the [HA iframe panel layout](https://github.com/home-assistant/frontend/blob/20260930.4/src/panels/lovelace/cards/hui-iframe-card.ts#L71-L82)
   on the direct iframe and loopback delegated card. No changes to its
   sandbox, source or navigation options.
-* [review.template.json](review.template.json) is intentionally invalid
+* The former review.template.json is intentionally invalid
   until completed privately. [test_migration.py](test_migration.py) and
   [integration.py](integration.py) exercise the migration and actual entry.
   [README](README.md) links the four new synthetic captures and commands.

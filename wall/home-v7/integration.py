@@ -33,7 +33,7 @@ PEER = """async (views)=>{
  };
  window.update=()=>{wall.hass=peer};
  window.state=(k,state,attributes={})=>{
-  peer.states[ids[k]]={state,attributes,last_updated:new Date().toISOString()};
+  peer.states[ids[k]]={state,attributes,last_updated:"2020-01-01T00:00:00Z",last_reported:new Date().toISOString()};
  };
  for(const key of ["tree","fan","patio","spark","warm","frost","christmas","departure","link"])state(key,"off");
  state("desk","on",{brightness:191});
@@ -121,6 +121,12 @@ def run(pw):
             if "--capture" in sys.argv and w in (430, 1920):
                 p.screenshot(path=ROOT / "evidence" / f"bound-{w}-{theme}.png")
     size(430, 932)
+    run_js("delete peer.states[ids.battery].last_reported")
+    expect(btn("warm")).to_be_disabled()
+    assert not p.evaluate(CHECK)
+    if "--capture-qualification" in sys.argv:
+        p.screenshot(path=ROOT / "evidence" / "report-unknown.png")
+    run_js("state('battery','75',{unit_of_measurement:'%'})")
     assert not p.evaluate("calls")
     expect(p.locator(".heading")).to_contain_text("20°C")
     tap("info-desk")
@@ -170,7 +176,14 @@ def run(pw):
         "attempt('plus',25.5)&&attempt('toggle-desk')&&attempt('toggle-fan')"
     )
     expect(btn("plus")).to_be_disabled()
-    run_js("peer.states[ids.battery].last_updated='2020-01-01T00:00:00Z'")
+    run_js(
+        "delete peer.states[ids.range].last_reported;delete peer.states[ids.link].last_reported"
+    )
+    assert p.evaluate("home.adapter.read(peer).vehicle.warm")
+    run_js("delete peer.states[ids.battery].last_reported")
+    assert p.evaluate("attempt('warm')")
+    expect(p.locator(".car")).to_contain_text("Report time unknown")
+    run_js("peer.states[ids.battery].last_reported='2020-01-01T00:00:00Z'")
     assert p.evaluate("attempt('warm')")
     expect(p.locator(".car")).to_contain_text("Stale")
     run_js("state('battery','75',{unit_of_measurement:'%'});state('charger','active')")
@@ -186,7 +199,14 @@ def run(pw):
     )
     expect(p.locator("dialog")).not_to_be_visible()
     assert p.evaluate("attempt('confirm',null,previous)&&attempt('toggle-tree')")
-    run_js("window.peer=previous")
+    expect(btn("toggle-tree")).to_be_disabled()
+    assert p.evaluate(
+        "home.adapter.read(peer).vehicle.battery===75 && home.adapter.read(peer).devices.tree.on===false"
+    )
+    run_js("window.peer=previous; delete peer.services.light.toggle")
+    expect(btn("toggle-tree")).to_be_disabled()
+    assert p.evaluate("attempt('toggle-tree')")
+    run_js("peer.services.light.toggle={}")
     tap("departure")
     run_js(
         "peer.connection.connected=false;peer.connection.dispatchEvent(new Event('disconnected'))"

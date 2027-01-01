@@ -13,6 +13,7 @@ from unittest.mock import patch
 from urllib.parse import quote
 
 import migrate as m
+import inspect_v6 as iv
 
 
 # Deliberately shuffled within domains. These are NOT the installed assignments.
@@ -61,15 +62,6 @@ def review():
         details=["desk", "spark"],
         confirm=["departure", "frost"],
         artwork="omit",
-        reviewed=[
-            "roles",
-            "calls",
-            "group",
-            "measurements",
-            "theme",
-            "art",
-            "other-resources",
-        ],
     )
 
 
@@ -177,9 +169,6 @@ class Migration(unittest.TestCase):
         self.files = {
             k: (m.ROOT / "frontend" / k).read_bytes() for k in (m.MAIN, m.ENTRY)
         }
-        self.profile = root / "review.json"
-        self.profile.write_bytes(m.encode(review()))
-        self.profile.chmod(0o600)
         self.enterContext(patch.object(m, "PINS", pins))
         self.enterContext(patch.object(m, "candidate", return_value=self.files))
         self.key = m.plan_key(self.before, self.items, review(), self.files)
@@ -190,29 +179,17 @@ class Migration(unittest.TestCase):
 
     def run_mode(self, mode="preflight"):
         output = io.StringIO()
-        with (
-            patch(
-                "sys.argv",
-                [
-                    "migrate.py",
-                    mode,
-                    "--config",
-                    str(self.config),
-                    "--revision",
-                    "test",
-                    "--review",
-                    str(self.profile),
-                    "--bundle",
-                    str(self.bundle),
-                    "--expect",
-                    self.key,
-                    "--restored",
-                    str(self.restore),
-                ],
-            ),
-            redirect_stdout(output),
-        ):
-            m.main()
+        with redirect_stdout(output):
+            m.process(
+                mode,
+                self.config,
+                self.files,
+                review(),
+                self.bundle,
+                self.key,
+                self.restore,
+                lambda *_: iv.Evidence(profile=review()),
+            )
         self.assertNotIn(".fixture_", output.getvalue())
         self.assertNotIn("example/", output.getvalue())
 
@@ -263,6 +240,8 @@ class Migration(unittest.TestCase):
         with self.assertRaises(m.Stop):
             self.run_mode("installed")
         self.write(json.loads((self.bundle / "before.json").read_bytes()), self.items)
+        for k in self.files:
+            (self.config / "www" / k).unlink()
         self.run_mode("rolled")
 
     def test_dependency_refusals(self):
@@ -307,7 +286,7 @@ class Migration(unittest.TestCase):
         found = m.resources(self.config, self.items)
         out = io.StringIO()
         with redirect_stdout(out):
-            m.report(found, m.extract(found))
+            print(*iv.analyze(found, self.config).lines)
         self.assertNotIn("fixture", out.getvalue())
         self.assertIn("callService", out.getvalue())
         with self.assertRaises(m.Stop):

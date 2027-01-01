@@ -1,6 +1,5 @@
-"""WD-08B.3. Read-only by default. Only stage writes, to a NEW private directory."""
+"""WD-08B.4 shared pure checks and owner-only rollback staging. Use qualify.py."""
 
-import argparse
 import base64
 import copy
 import hashlib
@@ -8,7 +7,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 from urllib.parse import unquote_to_bytes, urlsplit
 
@@ -129,7 +127,7 @@ def candidate(revision):
     check(
         re.fullmatch("[a-f0-9]{40}", revision)
         and git("rev-parse", "HEAD") == revision
-        and not git("status", "--porcelain", "--", "."),
+        and not git("status", "--porcelain", "--", ".", "../../tools/wd00"),
         "reviewed clean commit",
     )
     files = {name: read(ROOT, "frontend/" + name) for name in (MAIN, ENTRY)}
@@ -151,66 +149,85 @@ def decode(url):
     return base64.b64decode(raw, validate=True) if ";base64" in header.lower() else raw
 
 
-def resources(config, items):
-    check(len(items) == 59, "baseline resource count")
-    found = {}
+def scan(config, items):
+    """Only decode registered JS. No remote URLs, discovery or execution."""
+    found, duplicates, issues = {}, set(), set()
+    if len(items) != 59:
+        issues.add("registration count changed")
     for obj in items:
-        url = obj["url"]
-        if url.startswith("data:"):
-            data = decode(url)
-            inline = True
-        else:
-            path = urlsplit(url).path
-            check(
-                not path.endswith(("/" + ENTRY, "/" + MAIN)),
-                "candidate already registered",
-            )
-            if not url.startswith("/local/") or not path.endswith(".js"):
-                continue
-            check(
-                re.fullmatch(r"/local/[A-Za-z0-9_./-]+", path)
-                and ".." not in path
-                and "//" not in path,
-                "local module path",
-            )
-            data = read(config, "www/" + path[7:])
-            inline = False
-        identity = (len(data), sha(data))
-        check(
-            not re.search(rb"russell-(?:wall-v7|home-layout-v7-card)", data),
-            "duplicate candidate definition",
-        )
-        matches = [k for k, v in PINS.items() if identity == v]
-        if not matches:
-            check(
-                not re.search(
-                    rb"""(?:customElements\.define\(\s*['"`]russell-(?:home-layout-v6-card|wall-calendar|wall-whitewater)|__russellWallThemeSettingsV1\s*=[^=])""",
+        try:
+            url = obj["url"]
+            inline = url.startswith("data:")
+            if inline:
+                data = decode(url)
+            else:
+                path = urlsplit(url).path
+                if path.endswith(("/" + ENTRY, "/" + MAIN)):
+                    issues.add("module already registered")
+                if not url.startswith("/local/") or not path.endswith((".js", ".mjs")):
+                    continue
+                check(
+                    re.fullmatch(r"/local/[A-Za-z0-9_./-]+", path)
+                    and ".." not in path
+                    and "//" not in path,
+                    "unsafe path",
+                )
+                data = read(config, "www/" + path[7:])
+            identity = len(data), sha(data)
+            if re.search(rb"russell-(?:wall-v7|home-layout-v7-card)", data):
+                issues.add("v7 definition collision")
+            matches = [k for k, v in PINS.items() if identity == v]
+            if not matches:
+                if re.search(
+                    rb"""(?:customElements\s*\.\s*define\s*\(\s*['"`]russell-(?:home-layout-v6-card|wall-calendar|wall-whitewater)|__russellWallThemeSettingsV1\s*=[^=])""",
                     data,
-                ),
-                "unreviewed conflicting resource",
-            )
-            continue
-        key = matches[0]
-        check(
-            key not in found and inline == (key not in ("calendar", "whitewater")),
-            "duplicate or misplaced dependency",
-        )
-        found[key] = data.decode()
-    check(found.keys() == PINS.keys(), "fingerprints or missing dependency")
+                ):
+                    issues.add("unverified overlapping definition")
+                continue
+            key = matches[0]
+            if key in found or inline != (key not in ("calendar", "whitewater")):
+                duplicates.add(key)
+                continue
+            found[key] = data.decode()
+        except Exception:
+            issues.add("unreadable registration or local module")
+    for key in duplicates:
+        found.pop(key, None)
+        issues.add("duplicate or misplaced " + key)
+    return found, sorted(issues)
+
+
+def resources(config, items):
+    found, issues = scan(config, items)
+    check(
+        not issues and found.keys() == PINS.keys(), "fingerprints or missing dependency"
+    )
     return found
 
 
-def extract(found):
-    source = found["home"]
+def extract_home(source):
     ids = list(dict.fromkeys(LITERAL.findall(source)))
     check([v.split(".")[0] for v in ids] == ORDER, "literal inventory")
+    return {f"E{i + 1}": v for i, v in enumerate(ids)}
+
+
+def image_bytes(data, path):
+    ext = path.lower().split(".")[-1]
+    return (
+        (ext == "png" and data.startswith(b"\x89PNG\r\n\x1a\n"))
+        or (ext == "jpg" and data.startswith(b"\xff\xd8\xff"))
+        or (ext == "webp" and data.startswith(b"RIFF") and data[8:12] == b"WEBP")
+    )
+
+
+def extract(found):
     for name, words in {
         "home": "callService entity_id confirm hass-more-info __russellWallThemeSettingsV1",
         "settings": "__russellWallThemeSettingsV1 russell-wall-theme-settings-v1 get set subscribe reset effectiveTheme lightStart darkStart",
         "bridge": "__russellWallThemeSettingsV1 subscribe",
     }.items():
         check(all(w in found[name] for w in words.split()), "interface markers")
-    return {f"E{i + 1}": v for i, v in enumerate(ids)}
+    return extract_home(found["home"])
 
 
 def bindings(profile, aliases, source, config):
@@ -221,22 +238,9 @@ def bindings(profile, aliases, source, config):
     check(
         set(p)
         == set(
-            "roles actions members theme group link positive states details age confirm artwork reviewed".split()
+            "roles actions members theme group link positive states details age confirm artwork".split()
         ),
         "review fields",
-    )
-    check(
-        p.pop("reviewed")
-        == [
-            "roles",
-            "calls",
-            "group",
-            "measurements",
-            "theme",
-            "art",
-            "other-resources",
-        ],
-        "source review",
     )
     mapping = p.pop("roles")
     check(mapping.keys() == ROLES.keys() | {"indoor"}, "role set")
@@ -314,7 +318,7 @@ def bindings(profile, aliases, source, config):
     )
     art = p.pop("artwork")
     if art == "omit":
-        print("PASS artwork omitted by review (no remote load)")
+        pass  # Only a separately authorized explicit artwork decision.
     else:
         check(
             set(art) == {"path", "sha256"}
@@ -327,11 +331,7 @@ def bindings(profile, aliases, source, config):
         )
         data = read(config, "www/" + art["path"][7:])
         check(
-            sha(data) == art["sha256"]
-            and (
-                data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"))
-                or (data.startswith(b"RIFF") and data[8:12] == b"WEBP")
-            ),
+            sha(data) == art["sha256"] and image_bytes(data, art["path"]),
             "local artwork bytes",
         )
         p["art"] = art["path"]
@@ -405,37 +405,6 @@ def transform(before, bound):
     return after
 
 
-def report(found, aliases):
-    # Never output source snippets or arbitrary identifier/value strings.
-    lines = found["home"].splitlines()
-    for key, value in aliases.items():
-        print(
-            key,
-            "lines",
-            ",".join(str(i + 1) for i, line in enumerate(lines) if value in line),
-        )
-    # Supply bounded semantic hints from declarations, never labels or URLs.
-    words = "desk patio light lights bathroom fan outdoor christmas tree kids twinkly morning departure range battery charging power charger grizzl radon climate weather indoor temperature thermostat cabin frost".split()
-    for alias, value in aliases.items():
-        match = next(x for x in LITERAL.finditer(found["home"]) if x.group(1) == value)
-        left = found["home"][: match.start()].rsplit("\n", 1)[-1][-80:]
-        right = found["home"][match.end() :].split("\n", 1)[0][:80]
-        hints = [word for word in words if word in (left + " " + right).lower()]
-        if hints:
-            print(alias, "near", *hints)
-    for name in ("home", "settings"):
-        for n, line in enumerate(found[name].splitlines(), 1):
-            if re.search(
-                r"callService|hass-more-info|\.set\(|\.reset\(|confirm\(|<img|\.(?:png|jpg|webp)\b",
-                line,
-            ):
-                names = re.findall(
-                    r"\b(?:set_temperature|toggle|turn_on|turn_off|press|callService|confirm|entity_id|target|lightStart|darkStart|reset|set|hass-more-info|mode|weather|climate|light|switch|script|https|png|webp|jpg|img)\b",
-                    line,
-                )
-                print(name, n, " ".join(sorted(set(names))))
-
-
 def coverage(config, restored, files):
     check(
         restored and restored.resolve() != config.resolve(),
@@ -474,8 +443,8 @@ def verify(before, items, after, current, registered, url, rolled=False):
         )
 
 
-def plan_key(before, items, review, files):
-    return sha(encode([before, items, review, {k: sha(v) for k, v in files.items()}]))
+def plan_key(before, items, profile, files):
+    return sha(encode([before, items, profile, {k: sha(v) for k, v in files.items()}]))
 
 
 def stage(dest, config, files, before, items, after, key):
@@ -493,73 +462,76 @@ def stage(dest, config, files, before, items, after, key):
         "plan": key.encode(),
         **files,
     }.items():
-        with (dest / name).open("xb") as out:
+        with os.fdopen(
+            os.open(dest / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb"
+        ) as out:
             out.write(data)
         check(read(dest, name) == data, "staging readback")
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--config", type=Path, default=Path.home() / "HomeAssistant/config")
-    ap.add_argument("--revision", required=True)
-    ap.add_argument("--review", type=Path)
-    ap.add_argument("--restored", type=Path)
-    ap.add_argument("--bundle", type=Path)
-    ap.add_argument("--expect")
-    ap.add_argument(
-        "mode",
-        choices=["preflight", "stage", "check", "installed", "final", "rolled"],
-        nargs="?",
-        default="preflight",
+def partial(before, items, after, current, registered, url):
+    """Recognize only changes made by this release. Never overwrite other edits."""
+    check(current == before or current == after, "unrelated dashboard changes")
+    if registered == items:
+        added = False
+    else:
+        verify(before, items, after, after, registered, url)
+        added = True
+    return current == after, added
+
+
+def process(mode, config, files, profile, bundle, expected, restored, evidence):
+    check(
+        mode
+        in (
+            "baseline",
+            "preflight",
+            "stage",
+            "check",
+            "installed",
+            "final",
+            "rollback",
+            "rolled",
+        ),
+        "invalid mode",
     )
-    args = ap.parse_args()
-    config = args.config.absolute()
-    files = candidate(args.revision)
     url = "/local/" + ENTRY + "?v=" + sha(files[ENTRY])[:12]
-    print("PASS candidate", url)
     current = parse(read(config, DASH))["data"]["config"]
     registered = parse(read(config, RES))["data"]["items"]
     before, items = current, registered
-    later = args.mode not in ("preflight", "stage")
+    later = mode not in ("baseline", "preflight", "stage")
     if later:
         check(
-            args.bundle
-            and args.bundle.stat().st_mode & 0o077 == 0
-            and not args.bundle.is_symlink(),
+            bundle and bundle.stat().st_mode & 0o077 == 0 and not bundle.is_symlink(),
             "private bundle required",
         )
-        before = parse(read(args.bundle, "before.json"))
-        items = parse(read(args.bundle, "resources.json"))
+        before = parse(read(bundle, "before.json"))
+        items = parse(read(bundle, "resources.json"))
     found = resources(config, items)
     aliases = extract(found)
     transform(before, {})
-    print("PASS verified dependencies, six panels, direct content and rollback inputs")
-
-    if args.review is None or not args.review.exists():
-        report(found, aliases)
-        if args.restored:
-            coverage(config, args.restored, [DASH, RES])
-            print("PASS original dashboard and registrations match restore")
-        raise Stop("local semantic review required")
-    check(
-        args.review.stat().st_mode & 0o077 == 0
-        and not args.review.is_symlink()
-        and not args.review.resolve().is_relative_to(config / "www"),
-        "private review file",
-    )
-    review = parse(args.review.read_bytes())
-    bound = bindings(review, aliases, found["home"], config)
+    ev = evidence(found, config)
+    check(not ev.issues and profile == ev.profile, "qualification drift")
+    bound = bindings(profile, aliases, found["home"], config)
     after = transform(before, bound)
-    key = plan_key(before, items, review, files)
-    if args.mode != "preflight":
-        check(args.expect == key, "preflight drift")
+    key = plan_key(before, items, profile, files)
+    if mode != "preflight":
+        check(expected == key, "preflight drift")
     if later:
         check(
-            read(args.bundle, "plan") == key.encode()
-            and read(args.bundle, "after.json") == encode(after)
-            and all(read(args.bundle, k) == v for k, v in files.items()),
+            read(bundle, "plan") == key.encode()
+            and read(bundle, "after.json") == encode(after)
+            and all(read(bundle, k) == v for k, v in files.items()),
             "bundle drift",
         )
+        if mode == "rollback":
+            changed, added = partial(before, items, after, current, registered, url)
+            present = []
+            for k, v in files.items():
+                if os.path.lexists(config / "www" / k):
+                    check(read(config, "www/" + k) == v, "unrelated module")
+                    present.append(k)
+            return changed, added, present
         verify(
             before,
             items,
@@ -567,40 +539,28 @@ def main():
             current,
             registered,
             url,
-            args.mode in ("check", "rolled"),
+            mode in ("check", "rolled"),
         )
     targets = [DASH, RES]
     if "art" in bound:
         targets.append("www/" + bound["art"][7:])
     for k, v in files.items():
         path = "www/" + k
-        if args.mode in ("installed", "final"):
+        if mode in ("installed", "final"):
             check(read(config, path) == v, "module readback")
             targets.append(path)
-        elif args.mode != "rolled":
+        else:
             check(not os.path.lexists(config / path), "candidate path occupied")
     print("PASS private contract and transformation")
-    if args.mode in ("preflight", "stage", "final"):
-        coverage(config, args.restored, targets)
+    if mode in ("preflight", "stage", "final"):
+        coverage(config, restored, targets)
         print("PASS targeted restored files and metadata")
-    if args.mode == "stage":
+    if mode == "stage":
         check(
-            args.bundle
-            and not os.path.lexists(args.bundle)
-            and args.bundle.absolute() == args.bundle.resolve(),
+            bundle
+            and not os.path.lexists(bundle)
+            and bundle.absolute() == bundle.resolve(),
             "fresh bundle path required",
         )
-        stage(args.bundle.resolve(), config, files, before, items, after, key)
-    print("PASS", args.mode, key)
-
-
-if __name__ == "__main__":
-    os.umask(0o077)
-    try:
-        main()
-    except Stop as e:
-        print("FAIL", e)
-        sys.exit(1)
-    except Exception:
-        print("FAIL inaccessible, invalid or incompatible local input")
-        sys.exit(1)
+        stage(bundle.resolve(), config, files, before, items, after, key)
+    return key

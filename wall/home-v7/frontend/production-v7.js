@@ -1,5 +1,5 @@
 // Registered entry only. Per-card bindings come from authenticated Lovelace.
-import { installAdapter } from "./russell-wall-v7.js?v=dc2d279bb55f";
+import { installAdapter } from "./russell-wall-v7.js?v=3cf45e585a3d";
 
 const roles = {
   desk: "light",
@@ -114,15 +114,23 @@ function measurement(s, unit) {
     : null;
 }
 function current(s, seconds) {
-  const age = Date.now() - Date.parse(s?.last_updated);
-  return age >= 0 && age <= seconds * 1000;
+  // A value can stay unchanged across many reports. Never use change time.
+  const age = Date.now() - Date.parse(s?.last_reported);
+  return Number.isFinite(age) && age >= 0 ? age <= seconds * 1000 : null;
 }
-function permitted(h) {
+function readable(h) {
   // HA remains the authorization boundary. Never retry a denied service.
   return (
     h?.connection?.connected === true &&
     h.user?.id &&
     h.user.is_active !== false &&
+    h.states
+  );
+}
+function permitted(h) {
+  return (
+    readable(h) &&
+    typeof h.callService === "function" &&
     !h.user.is_read_only &&
     !h.user.group_ids?.includes("system-read-only")
   );
@@ -184,7 +192,8 @@ function bind(input, card) {
   validate(p);
   const ids = p.ids;
   const domain = (id) => id.split(".")[0];
-  const has = (h, d, s) => !!h.services?.[d] && Object.hasOwn(h.services[d], s);
+  const has = (h, d, s) =>
+    !!permitted(h) && !!h.services?.[d] && Object.hasOwn(h.services[d], s);
   const scriptName = (k) =>
     p.actions[k] === "direct" ? ids[k].slice(7) : "turn_on";
   function scriptReady(h, k) {
@@ -194,7 +203,7 @@ function bind(input, card) {
     return p.actions[key] === "toggle" ? "toggle" : on ? "turn_off" : "turn_on";
   }
   function project(h) {
-    if (!permitted(h)) return {};
+    if (!readable(h)) return {};
     const entity = (k) => h.states[ids[k]];
     const weather = entity("weather");
     const devices = {};
@@ -203,6 +212,7 @@ function bind(input, card) {
       const level = numeric(s?.attributes?.brightness);
       devices[key] = {
         on: binary(s),
+        enabled: has(h, domain(ids[key]), switchService(key, binary(s))),
         details: p.details.includes(key) && binary(s) != null,
         percent:
           domain(ids[key]) === "light" &&
@@ -255,7 +265,7 @@ function bind(input, card) {
             c.state !== "off" &&
             has(h, "climate", "set_temperature"),
         }
-      : {};
+      : { details: available(c) };
     const battery = measurement(entity("battery"), "%"),
       range = measurement(entity("range"), "km");
     const watts = measurement(entity("power"), "W");
@@ -277,22 +287,22 @@ function bind(input, card) {
           : (!positive && charging) ||
             (positive && status === "Disconnected"))) ||
         (power != null && (power < 0 || charging !== power > 0)));
-    const stale = ["charger", "link", "power"].some(
-      (k) => available(entity(k)) && !current(entity(k), p.age.charger),
-    );
-    const old = ["range", "battery"].some(
-      (k) => available(entity(k)) && !current(entity(k), p.age.vehicle),
-    );
+    // Apply only the two cutoffs traced to their actual source fields.
+    // Never assign the battery's reporting cadence to the range sensor.
+    const chargerReport = current(entity("charger"), p.age.charger);
+    const batteryReport = current(entity("battery"), p.age.vehicle);
+    const stale = chargerReport === false;
+    const old = batteryReport === false;
     const reliable =
       status &&
       positive != null &&
       power != null &&
       status !== "Fault" &&
-      !stale &&
+      chargerReport === true &&
       !conflict;
     const ok =
       reliable &&
-      !old &&
+      batteryReport === true &&
       battery != null &&
       battery >= 0 &&
       battery <= 100 &&
@@ -312,33 +322,41 @@ function bind(input, card) {
       sunny: weather?.state === "sunny",
       departure: scriptReady(h, "departure"),
       radon: { status: fan == null ? null : fan ? "On" : "Off" },
-      charger: { status, power: power >= 0 ? power : null, stale, conflict },
+      charger: {
+        status: chargerReport === null ? "Report time unknown" : status,
+        power: chargerReport && power >= 0 ? power : null,
+        stale,
+        conflict,
+      },
       vehicle: {
         battery,
         range: range >= 0 ? range : null,
         stale: old,
         conflict,
-        status: reliable
-          ? charging
-            ? "Charger active"
-            : "Charger idle"
-          : "Charging unknown",
+        status:
+          batteryReport === null
+            ? "Report time unknown"
+            : reliable
+              ? charging
+                ? "Charger active"
+                : "Charger idle"
+              : "Charging unknown",
         warm: !!ok && scriptReady(h, "warm"),
         frost: !!ok && scriptReady(h, "frost"),
       },
     };
   }
-  function allowed(h) {
+  function allowed(h, readOnly = false) {
     requireValue(
       card.current === h &&
         card.binding === binding &&
         card.isConnected &&
         !document.hidden &&
-        permitted(h),
+        (readOnly ? readable(h) : permitted(h)),
     );
   }
   function intent(id, target, h) {
-    allowed(h);
+    allowed(h, id === "climate" || id.startsWith("info-"));
     const model = project(h);
     const command = (d, s, data) => {
       allowed(h);
