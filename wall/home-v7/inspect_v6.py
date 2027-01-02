@@ -985,6 +985,10 @@ class Installed:
         self.source = source
         self.lines = [""] + source.splitlines()
         self.aliases = m.extract_home(source)
+        # Keep object-qualified constants distinct from unrelated properties
+        # that happen to share the same name.
+        self.constants = Text(source)
+        self.members = defaultdict(set)
         self.reverse = {v: k for k, v in self.aliases.items()}
         self.names = defaultdict(set)
         # Bind scalar names and literal collections also when declared
@@ -1006,9 +1010,13 @@ class Installed:
             for i, ch in enumerate(source[decl.end() : decl.end() + 1800]):
                 depth += (ch == "[") - (ch == "]")
                 if not depth:
-                    self.names[decl[1]].update(
-                        self.refs(source[decl.end() : decl.end() + i])
-                    )
+                    body = source[decl.end() : decl.end() + i]
+                    self.names[decl[1]].update(self.refs(body))
+                    for prop, literal in re.findall(
+                        rf"\b(entity|id|entity_id)\s*:\s*({Q}[\w.]+{Q})", body
+                    ):
+                        if literal[1:-1] in self.reverse:
+                            self.members[decl[1], prop].add(self.reverse[literal[1:-1]])
                     break
 
     def line(self, a, b=None):
@@ -1026,6 +1034,345 @@ class Installed:
 
     def require(self, text, *patterns):
         return all(re.search(x, text, re.I) for x in patterns)
+
+    def dataset(self, e):
+        """Follow the handler argument to the selected button and action alias."""
+        head = re.search(rf"({IDENT})\s*\(\s*({IDENT})\s*\)\s*\{{", self.line(509))
+        arg = head[2] if head else None
+        closest = re.search(
+            rf"""\bconst\s+({IDENT})\s*=\s*({IDENT})\.target\??\.closest(?:\?\.)?\(\s*({Q})(.*?)\3\s*\)""",
+            self.line(510),
+        )
+        delegated = "closest" in self.line(510)
+        button = closest[1] if closest else arg
+        # The original synthetic handler receives a button directly at L509.
+        assignments = re.findall(
+            rf"(?:\bconst\s+|,\s*)({IDENT})\s*=\s*({IDENT})\.dataset\.([a-z][a-zA-Z0-9_]*)\b(?=\s*[,;]|\s*$)",
+            self.line(515 if delegated else 510),
+        )
+        choices = [item for item in assignments if item[2] != "entity"]
+        alias, receiver, field = choices[0] if choices else ("", "", "")
+        valid = len(choices) == 1 and field not in (
+            "entityId",
+            "mode",
+            "id",
+            "value",
+            "target",
+            "script",
+            "state",
+            "constructor",
+        )
+        if not valid:
+            e.add("Service contracts", "L515 ambiguous or missing action field")
+        linked = (
+            arg
+            and receiver == button
+            and (not delegated or (closest and closest[2] == arg))
+        )
+        if not linked:
+            e.add("Service contracts", "L509–515 handler receiver mismatch")
+        attr = "data-" + re.sub("[A-Z]", lambda x: "-" + x[0].lower(), field)
+        selector = "direct"
+        restrict = False
+        if delegated:
+            css = closest[4].strip() if closest else ""
+            selector = (
+                "field"
+                if css in ("[" + attr + "]", "button[" + attr + "]")
+                else "button"
+                if css == "button"
+                else "mismatch"
+            )
+            restrict = css.startswith("button")
+            if selector == "mismatch":
+                e.add("Service contracts", "L510 selector and dataset field disagree")
+        kind = (
+            "unresolved"
+            if not valid
+            else "camel"
+            if field != field.lower()
+            else "simple"
+        )
+        e.lines.append(
+            f"Dataset  selector={selector} field={kind} candidates={len(choices)} receiver={'linked' if linked else 'unresolved'}"
+        )
+        return re.escape(button or ""), re.escape(alias), attr, restrict
+
+    def target(self, ref, pos):
+        """Return only evidenced entity aliases, never a nearby loop by line alone."""
+        if ref in self.reverse:
+            return {self.reverse[ref]}, "literal"
+        expr = re.fullmatch(r"\$\{\s*([^{}]+?)\s*\}", ref)
+        if not expr:
+            return set(), "unknown"
+        value = expr[1]
+        if re.fullmatch(rf"{Q}[\w.]+{Q}", value):
+            return self.refs(value), "literal"
+        if not re.fullmatch(REF, value):
+            return set(), "expression"
+        # A map parameter is scoped to its own template, even if the same
+        # parameter spelling occurs in another group. No anonymous expression
+        # can stand in for an arbitrary entity.
+        prefix = self.source[max(0, pos - 1500) : pos]
+        loop = re.search(
+            rf"({REF})\.map\(\s*\(?\s*({IDENT})\s*\)?\s*=>[^\x60;]*\x60[^\x60]*$",
+            prefix,
+        )
+        if loop and value.split(".")[0] == loop[2]:
+            if value == loop[2]:
+                return self.names.get(loop[1], set()), "mapped"
+            return self.members.get(
+                (loop[1], value.split(".")[-1]), set()
+            ), "mapped member"
+        literal = self.constants.value(value)
+        if literal in self.reverse:
+            return {self.reverse[literal]}, "static"
+        return set(), "unresolved"
+
+    def associations(self, e):
+        button, alias, attr, restrict = self.dataset(e)
+        actions = {}
+        lines = (520, 521, 522, 523, 524, 525, 526, 533, 534, 536)
+        for n in lines:
+            count = 2 if n == 526 else 1
+            guard = re.search(r"\bif\s*\(([^()]*)\)", self.line(n))
+            tests = guard[1].split("||") if guard else []
+            keys = []
+            for test in tests:
+                match = (
+                    re.fullmatch(rf"\s*{alias}\s*===?\s*{WORD}\s*", test)
+                    if alias
+                    else None
+                )
+                if match:
+                    keys.append(match[1])
+            if len(keys) != count or len(tests) != count:
+                e.add("Service contracts", f"L{n} action comparison or alias mismatch")
+            actions[n] = keys
+        labels = [key for keys in actions.values() for key in keys]
+        # Also exclude an unrelated branch (for example display settings)
+        # reusing the same button key. The Frost predicate is not an if.
+        tests = re.findall(rf"\bif\s*\(\s*{alias}\s*===?\s*{WORD}", self.line(509, 537))
+        if len(labels) != len(set(labels)) or any(
+            tests.count(key) > 1 for key in labels
+        ):
+            e.add("Service contracts", "overlapping handler actions")
+
+        # Index separate declarations as well as controls inside templates.
+        controls = defaultdict(list)
+        for tag in re.finditer(
+            r"""<([a-zA-Z][\w-]*)\b(?:[^<>"']|"[^"]*"|'[^']*')*>""", self.source
+        ):
+            fields = defaultdict(list)
+            # Consume all quoted attributes so text in a title or label
+            # cannot masquerade as an independent dataset attribute.
+            for name, _, value in re.findall(
+                r"""\s+([^\s=<>]+)\s*=\s*(["'])(.*?)\2""", tag[0], re.S
+            ):
+                if name.lower().startswith("data-"):
+                    fields[name.lower()].append(value)
+            for key in fields.get(attr, ()):
+                if key not in labels:
+                    continue
+                if len(fields[attr]) != 1 or (restrict and tag[1].lower() != "button"):
+                    e.add(
+                        "Service contracts",
+                        "duplicate action attribute or selector mismatch",
+                    )
+                controls[key].append((tag.start(), fields.get("data-entity", [])))
+        required = {
+            520: {"E1", "E2", "E3"},
+            523: {"E4", "E5"},
+            524: {"E4", "E5"},
+            534: {"E6", "E7"},
+        }
+        seen = defaultdict(set)
+        for n, keys in actions.items():
+            area = "Christmas management" if n == 534 else "Service contracts"
+            kinds = set()
+            for key in keys:
+                matches = controls[key]
+                if not matches:
+                    e.add(area, f"L{n} missing HTML control")
+                if n not in required and len(matches) > 1:
+                    e.add(area, f"L{n} duplicate HTML control")
+                for pos, refs in matches:
+                    if len(refs) != (1 if n in required else 0):
+                        e.add(area, f"L{n} data-entity cardinality")
+                        continue
+                    if not refs:
+                        continue
+                    ids, kind = self.target(refs[0], pos)
+                    kinds.add(kind)
+                    if not ids:
+                        e.add(area, f"L{n} unresolved data-entity")
+                    if seen[n] & ids:
+                        e.add(area, f"L{n} duplicate entity control")
+                    seen[n].update(ids)
+            if n in required:
+                allowed = required[n] | ({"E1", "E2"} if n == 524 else set())
+                if not required[n] <= seen[n] <= allowed:
+                    e.add(area, f"L{n} entity coverage mismatch")
+            counts = "+".join(str(len(controls[key])) for key in keys) or "0"
+            ids = (
+                seen[n]
+                if n in required
+                else self.refs(self.line(n, 532 if n == 526 else n))
+            )
+            targets = ",".join(sorted(ids)) or ("pending" if n == 533 else "-")
+            e.lines.append(
+                f"L{n} controls={counts} aliases={targets} via={','.join(sorted(kinds)) or '-'}"
+            )
+        details = [
+            k for k in ("tree", "spark", "desk", "patio") if m.V6_ROLES[k] in seen[524]
+        ]
+        return button, alias, actions, details
+
+    def vehicle_confirmation(self, e, fn, alias, actions):
+        selection = self.line(526, 532)
+        pending = self.line(533)
+        vehicle = actions[526]
+        # Only the second branch of the two explicit action comparisons
+        # selects Frost. Its predicate can be inline or a named constant.
+        choose = re.search(
+            rf"(this\.{IDENT})\s*=(?!=)\s*([^;?]+?)\s*\?\s*({Q}[\w.]+{Q}|{REF})\s*:\s*({Q}[\w.]+{Q}|{REF})(?=\s*;|\s*$)",
+            selection,
+        )
+        field = re.escape(choose[1]) if choose else None
+        condition = choose[2].strip() if choose else ""
+        frost = False
+        if len(vehicle) == 2 and choose:
+            test = rf"{alias}\s*===?\s*{Q}{re.escape(vehicle[1])}{Q}"
+            frost = bool(
+                re.fullmatch(test, condition)
+                or (
+                    re.fullmatch(IDENT, condition)
+                    and re.search(
+                        rf"\bconst\s+{re.escape(condition)}\s*=\s*{test}\s*;",
+                        selection[: choose.start()],
+                    )
+                )
+            )
+            if "frost" in vehicle[0].lower() or re.search(
+                "warm|cabin", vehicle[1], re.I
+            ):
+                frost = False
+
+        def bound(ref):
+            if re.fullmatch(REF, ref):
+                literal = self.constants.value(ref)
+                if literal in self.reverse:
+                    return {self.reverse[literal]}
+                return self.names.get(ref, set())
+            return self.refs(ref)
+
+        first = bound(choose[3]) if choose else set()
+        second = bound(choose[4]) if choose else set()
+        single = field and len(re.findall(rf"{field}\s*=(?!=)", selection)) == 1
+        opened = choose and re.compile(
+            r"\.(?:_?(?:open|show)(?!Message|Error|Toast)\w*\s*\(|hidden\s*=\s*false|classList\.add\s*\()",
+            re.I,
+        ).search(selection, choose.end())
+        helper = rf"(?<![\w$]){fn}\s*\("
+        immediate = list(re.finditer(helper, selection))
+        read = (
+            re.search(rf"\bconst\s+({IDENT})\s*=\s*{field}\s*;", pending)
+            if field
+            else None
+        )
+        target = re.escape(read[1]) if read else None
+        clear = (
+            re.search(rf"{field}\s*=\s*(?:null|undefined|''|\"\")\s*;", pending)
+            if field
+            else None
+        )
+        close = re.search(
+            r"(?:this\._?(?:close|hide|dismiss)\w*\s*\([^;()]*\)|this\._?(?:show|open)\w*\(\s*null\s*\)|[\w.]+\.hidden\s*=\s*true)\s*;",
+            pending,
+            re.I,
+        )
+        guard = re.search(rf"\bif\s*\(\s*{target}\s*\)", pending) if target else None
+        calls = list(re.finditer(helper, pending))
+        submit = (
+            re.search(
+                rf"this\.{fn}\s*\(\s*{Q}script{Q}\s*,\s*{Q}turn_on{Q}\s*,\s*{target}\s*\)",
+                pending,
+            )
+            if target
+            else None
+        )
+
+        # An empty confirmation branch cannot authorize an unconditional
+        # read. Accept only the two observed sequences within that branch.
+        confirmed = (
+            read
+            and len(actions[533]) == 1
+            and re.fullmatch(
+                rf"\s*(?:else\s+)?if\s*\(\s*{alias}\s*===?\s*{Q}{re.escape(actions[533][0])}{Q}\s*\)\s*\{{\s*",
+                pending[: read.start()],
+            )
+        )
+        ordered = False
+        if read and clear and close and guard and submit:
+
+            def between(left, right):
+                return pending[left.end() : right.start()].strip()
+
+            prefix = r"(?:return(?:\s+await)?|await)?"
+            if (
+                read.start() < close.start() < guard.start() < submit.start()
+                and not between(close, guard)
+            ):
+                if read.start() < clear.start() < close.start():
+                    ordered = (
+                        not between(read, clear)
+                        and not between(clear, close)
+                        and re.fullmatch(r"\{?\s*" + prefix, between(guard, submit))
+                    )
+                elif guard.start() < clear.start() < submit.start():
+                    ordered = (
+                        not between(read, close)
+                        and between(guard, clear) == "{"
+                        and re.fullmatch(prefix, between(clear, submit))
+                    )
+
+        def steps(events, dispatches):
+            observed = [(match.start(), label) for match, label in events if match]
+            observed.extend((call.start(), "dispatch") for call in dispatches)
+            return [label for _, label in sorted(observed)]
+
+        trace = steps([(choose, "select"), (opened, "open")], immediate)
+        trace.extend(
+            steps(
+                [(read, "read"), (close, "close"), (guard, "guard"), (clear, "clear")],
+                calls,
+            )
+        )
+        e.lines.append(
+            "Vehicle order  "
+            + " > ".join(trace[:14])
+            + " · Frost="
+            + (",".join(sorted(first)) or "-")
+            + " · Warm="
+            + (",".join(sorted(second)) or "-")
+        )
+        for ok, reason in (
+            (frost, "L526–528 Frost predicate"),
+            (first == {"E19"} and second == {"E20"}, "L528 script association"),
+            (single, "L526–532 single pending assignment"),
+            (not immediate, "L526–532 premature dispatch"),
+            (opened, "L531 confirmation panel open"),
+            (confirmed, "L533 explicit confirmation branch"),
+            (read, "L533 pending field read"),
+            (close, "L533 dialog close"),
+            (guard, "L533 retrieved target guard"),
+            (clear, "L533 pending target clear"),
+            (submit and not self.refs(pending), "L533 script.turn_on retrieved target"),
+            (len(calls) == 1, "L533 dispatch count"),
+            (ordered, "L533 guarded close and clear order"),
+        ):
+            if not ok:
+                e.add("Service contracts", reason)
 
     def handlers(self, e):
         helper = self.line(498, 502)
@@ -1049,73 +1396,18 @@ class Installed:
             )
         ):
             e.add("Service contracts", "L498–502 guarded entity_id forwarding")
-        acts = {}
-        for line in (520, 521, 522, 523, 524, 525, 526, 533, 534, 536):
-            part = self.line(line, 532 if line == 526 else line)
-            comparisons = re.findall(rf"(?:===?\s*|\bcase\s+){WORD}", part)
-            if comparisons:
-                acts[line] = comparisons[0]
-        # The action names are private. Compare them in memory with the
-        # matching HTML controls, without printing or dispatching them.
-        controls = defaultdict(list)
-        for tag in re.findall(r"<[a-zA-Z][^<>]*\bdata-action\s*=[^<>]*>", self.source):
-            match = re.search(rf"\bdata-action\s*=\s*{WORD}", tag)
-            if match:
-                controls[match[1]].append(tag)
+        button, alias, actions, details = self.associations(e)
+        self.vehicle_confirmation(e, fn, alias, actions)
 
-        def matches(line):
-            return controls.get(acts.get(line), [])
-
-        def tied(line, lo, hi, allowed):
-            for tag in matches(line):
-                target = re.search(r"""data-entity(?:-id)?\s*=\s*(["'])(.+?)\1""", tag)
-                if not target:
-                    return False
-                ref = target[2]
-                literal = self.reverse.get(ref)
-                refs = {literal} if literal else self.refs(ref)
-                if refs and not refs <= allowed:
-                    return False
-                simple = re.fullmatch(rf"\$\{{\s*({IDENT})\s*\}}", ref)
-                if (
-                    simple
-                    and not refs
-                    and not re.search(
-                        rf"\b{re.escape(simple[1])}\b",
-                        self.line(lo, hi).replace(ref, ""),
-                    )
-                ):
-                    return False
-                if not refs and not re.search(r"\$\{[^}]+\}", ref):
-                    return False
-            return any(
-                tag in self.line(lo, hi)
-                or self.reverse.get(
-                    re.search(r"""data-entity(?:-id)?\s*=\s*["'](.*?)["']""", tag)[1]
-                )
-                in allowed
-                for tag in matches(line)
+        def entity_arg(n):
+            # Bind a direct dataset read or its local constant in this
+            # branch (the legacy fixture shares a single prologue read).
+            value = rf"{button}\.dataset\.entity"
+            scope = self.line(510, 519) + "\n" + self.line(n)
+            names = re.findall(
+                rf"(?:\bconst\s+|,\s*)({IDENT})\s*=\s*{value}\s*[,;]", scope
             )
-
-        common = self.line(509, 537)
-        if not self.require(
-            common, r"\bdataset\b", r"\baction\b", r"\bentity(?:Id)?\b"
-        ):
-            e.add("Service contracts", "L509–537 action dataset")
-        if not tied(520, 402, 412, {"E1", "E2", "E3"}):
-            e.add("Service contracts", "L402–412 quick toggle data-entity association")
-        if not tied(523, 423, 430, {"E4", "E5"}) or not tied(
-            524, 423, 430, {"E1", "E2", "E4", "E5"}
-        ):
-            e.add("Service contracts", "L423–430 explicit light or adjustment target")
-        if not tied(534, 413, 422, {"E6", "E7"}):
-            e.add("Christmas management", "L413–422 individual switch association")
-        if not all(matches(k) for k in (521, 522, 525, 533, 536)):
-            e.add("Service contracts", "management or confirmation control missing")
-        if not all(
-            matches(k) for k in (520, 521, 522, 523, 524, 525, 533, 534, 536)
-        ) or len(set(acts.values())) != len(acts):
-            e.add("Service contracts", "missing or overlapping action associations")
+            return "(?:" + "|".join([value, *map(re.escape, names)]) + ")"
 
         def call(line, *args):
             return re.search(
@@ -1123,9 +1415,15 @@ class Installed:
             )
 
         toggle = self.line(520)
-        src = re.search(rf"({REF})\.split\(\s*{Q}\.{Q}\s*\)\[0\]", toggle)
+        src = re.search(rf"({entity_arg(520)})\.split\(\s*{Q}\.{Q}\s*\)\[0\]", toggle)
+        derived = (
+            re.search(rf"({IDENT})\s*=\s*$", toggle[: src.start()]) if src else None
+        )
         if not src or not call(
-            520, rf"(?:{REF}|{re.escape(src[0])})", rf"{Q}toggle{Q}", re.escape(src[1])
+            520,
+            re.escape(derived[1] if derived else src[0]),
+            rf"{Q}toggle{Q}",
+            re.escape(src[1]),
         ):
             e.add("Service contracts", "L520 domain split or toggle target")
         if any(self.refs(self.line(n)) for n in (520, 523, 524, 534)):
@@ -1135,18 +1433,20 @@ class Installed:
             523,
             rf"{Q}light{Q}",
             rf".*?===?\s*{Q}on{Q}\s*\?\s*{Q}turn_off{Q}\s*:\s*{Q}turn_on{Q}",
-            REF,
+            entity_arg(523),
         ):
             e.add("Service contracts", "L523 explicit light state guard")
         if not self.require(
             self.line(524), "hass-more-info", "dispatchEvent", "entityId"
+        ) or not re.search(
+            rf"\bentityId\s*:\s*{entity_arg(524)}\s*[,}}]", self.line(524)
         ):
             e.add("Service contracts", "L524 HA detail dispatch")
         panel = self.line(521)
         if (
-            fn + "(" in panel
+            re.search(rf"\b{fn}\s*\(", panel)
             or not re.search(r"\b(?!if\b)\w+\s*\(|\.(?:hidden|display)\s*=", panel)
-            or not call(534, rf"{Q}switch{Q}", rf"{Q}toggle{Q}", REF)
+            or not call(534, rf"{Q}switch{Q}", rf"{Q}toggle{Q}", entity_arg(534))
         ):
             e.add("Christmas management", "L521 panel first or L534 switch toggle")
         for n, alias in ((522, "E18"), (536, "E21")):
@@ -1164,78 +1464,14 @@ class Installed:
             or not re.search(
                 r"\b(?!if\b)\w+\s*\(|\.(?:hidden|display)\s*=", self.line(525)
             )
-            or fn + "(" in self.line(525)
+            or re.search(rf"\b{fn}\s*\(", self.line(525))
         ):
             e.add("Service contracts", "L525/536 departure panel and visibility guard")
-        select = self.line(526, 532)
-        pending = self.line(533)
-        # Track selection through its saved field, local read and one-shot
-        # clear. An unrelated identifier cannot replace the pending target.
-        choose = re.search(
-            rf"({REF})\s*=(?!=)\s*[^;?]{{1,180}}\?\s*({Q}[\w.]+{Q}|{REF})\s*:\s*({Q}[\w.]+{Q}|{REF})",
-            select,
-        )
-        selected = choose[1] if choose else ""
-
-        def resolves(v):
-            return (
-                self.refs(v)
-                if v.startswith(("'", '"', chr(96)))
-                else self.names.get(v, set())
-            )
-
-        # Some versions assign the ternary result to a local before saving it.
-        saved = (
-            re.search(rf"(this\.{IDENT})\s*=\s*{re.escape(selected)}\s*;", select)
-            if selected
-            else None
-        )
-        field = re.escape(saved[1] if saved else selected)
-        read = re.search(rf"({IDENT})\s*=\s*{field}\s*[,;]", pending) if field else None
-        clear = re.search(rf"{field}\s*=\s*(?:null|undefined|''|\"\")", pending)
-        submit = (
-            call(533, rf"{Q}script{Q}", rf"{Q}turn_on{Q}", re.escape(read[1]))
-            if read
-            else None
-        )
-        if (
-            not choose
-            or not re.search("frost", choose[0].split("?")[0], re.I)
-            or resolves(choose[2]) != {"E19"}
-            or resolves(choose[3]) != {"E20"}
-            or fn + "(" in select
-            or self.refs(pending)
-            or not submit
-            or not clear
-            or not read.start() < clear.start() < submit.start()
-            or not re.search(
-                r"\b(?!if\b)\w+\s*\(|\.(?:hidden|display)\s*=", select[choose.end() :]
-            )
-            or not re.search(
-                r"\b(?!if\b)\w+\s*\(|\.(?:hidden|display)\s*=",
-                pending[clear.end() : submit.start()],
-            )
-        ):
-            e.add(
-                "Service contracts",
-                "L526–533 pending vehicle selection, clear and dispatch",
-            )
-        vehicle = {v for v in re.findall(WORD, select) if v in controls}
-        separate = len(vehicle) == 2
-        if len(vehicle) == 1:
-            tags = controls[next(iter(vehicle))]
-            separate = (
-                len(tags) == 2 and sum("frost" in tag.lower() for tag in tags) == 1
-            )
-        if not separate:
-            e.add("Service contracts", "Warm cabin and Frost action associations")
         e.profile.update(
             actions=m.V6_ACTIONS.copy(),
             confirm=["warm", "frost", "departure"],
-            details=["tree", "spark"],
+            details=details,
         )
-        if any(tag in self.line(402, 412) for tag in matches(524)):
-            e.profile["details"] += ["desk", "patio"]
         if "Service contracts" not in e.issues:
             e.lines.append(
                 "Actions  E1–3 toggle · E4–5 explicit + details · E6–7 switch toggle · E18–21 script.turn_on · E19–21 confirmed"

@@ -1,4 +1,4 @@
-"""Owner-local WD-08B.5. Default never writes to HA or invokes backup tools."""
+"""Owner-local WD-08B.5a. Default never writes to HA or invokes backup tools."""
 
 import os
 from pathlib import Path
@@ -300,7 +300,7 @@ def qualify(config, case, revision, restored=None):
     except Exception:
         mark("Private candidate", "new private workspace required")
         key = None
-    print("WD-08B.5 QUALIFICATION")
+    print("WD-08B.5a QUALIFICATION")
     if status["Candidate integrity"] == "PASS" and re.fullmatch(
         "[a-f0-9]{40}", revision
     ):
