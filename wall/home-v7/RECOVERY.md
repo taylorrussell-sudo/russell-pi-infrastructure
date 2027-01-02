@@ -1,6 +1,6 @@
-# WD-08B.5a · Owner procedure
+# WD-08B.5b · Owner procedure
 
-This supersedes the WD-08B.5 qualification and all earlier installation
+This supersedes the WD-08B.5a qualification and all earlier installation
 instructions. Keep the previous case intact. Use a fresh checkout and case. The approved design and production baseline stay fixed. The
 candidate is for independent review. No production change is authorized.
 
@@ -21,7 +21,7 @@ utility. The default mode only reads local evidence after acquisition. It
 creates an exclusive 0700 case beside the checkout, with a 0600
 candidate.json. Both are outside HA and Git. It never runs v6, calls HA,
 reads auth storage, fetches art, triggers a script, invokes Restic or writes a
-production file. Send **only** the bounded report starting at WD-08B.5a
+production file. Send **only** the bounded report starting at WD-08B.5b
 QUALIFICATION. Never send the case, checkout paths, receipts, private
 screenshots, source, logs or storage files.
 

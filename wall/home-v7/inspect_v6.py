@@ -1152,7 +1152,27 @@ class Installed:
         labels = [key for keys in actions.values() for key in keys]
         # Also exclude an unrelated branch (for example display settings)
         # reusing the same button key. The Frost predicate is not an if.
-        tests = re.findall(rf"\bif\s*\(\s*{alias}\s*===?\s*{WORD}", self.line(509, 537))
+        # L519 can consume the click following a gesture. Exclude only
+        # the complete, non-dispatching guard for L521's management key.
+        event = re.search(rf"\(\s*({IDENT})\s*\)\s*\{{", self.line(509))
+        guard = None
+        if event and len(actions[521]) == 1 and alias:
+            ev = re.escape(event[1])
+            management = re.escape(actions[521][0])
+            cancel = rf"{ev}\s*\.\s*(preventDefault|stopPropagation|stopImmediatePropagation)\s*\(\s*\)\s*;"
+            guard = re.fullmatch(
+                rf"\s*if\s*\(\s*this\.({IDENT})\s*\)\s*\{{\s*this\.\1\s*=\s*false\s*;\s*"
+                rf"if\s*\(\s*{alias}\s*===?\s*{Q}{management}{Q}\s*\)\s*\{{\s*"
+                rf"{cancel}\s*{cancel}\s*return\s*;?\s*\}}\s*\}}\s*",
+                self.line(519),
+            )
+        consumed = bool(guard and "preventDefault" in guard.groups()[1:]
+                        and guard[2] != guard[3])
+        if consumed:
+            e.lines.append("L519 management click consumed before L521")
+        window = (self.line(509, 518) + "\n" + self.line(520, 537)
+                  if consumed else self.line(509, 537))
+        tests = re.findall(rf"\bif\s*\(\s*{alias}\s*===?\s*{WORD}", window)
         if len(labels) != len(set(labels)) or any(
             tests.count(key) > 1 for key in labels
         ):

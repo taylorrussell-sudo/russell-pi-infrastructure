@@ -168,6 +168,37 @@ class Associations(TestCase):
         with patch.dict(m.PINS, pins(f)):
             return iv.analyze(f, None)
 
+    def with_guard(self, old=None, new=""):
+        f = observed("act")
+        lines = f["home"].splitlines()
+        line = "if(this.skip){this.skip=false;if(key==='manage'){ev.preventDefault();ev.stopPropagation();return;}}"
+        lines[518] = line.replace(old, new) if old else line
+        f["home"] = "\n".join(lines)
+        return f
+
+    def test_management_click_consumed(self):
+        self.assertFalse(self.analyze(self.with_guard()).issues)
+
+    def test_management_guard_rejections(self):
+        for old, new in [
+            ("return;", ""), ("return;", "this.open('other');return;"),
+            ("return;", "this.service('switch','toggle',id);return;"),
+            ("ev.stopPropagation", "other.stopPropagation"),
+            ("manage", "toggle"), ("skip=false", "another=false"),
+            ("ev.preventDefault", "ev.stopPropagation"),
+            ("return;}}", "return;}} if(key==='manage')this.open('other');"),
+        ]:
+            with self.subTest(change=(old,new)):
+                self.assertIn("overlapping handler actions",
+                              self.analyze(self.with_guard(old, new)).issues["Service contracts"])
+
+    def test_real_duplicate_outside_guard(self):
+        f = self.with_guard()
+        lines = f["home"].splitlines()
+        lines[517] = "if(key==='manage')this.open('other');"
+        f["home"] = "\n".join(lines)
+        self.assertIn("overlapping handler actions", self.analyze(f).issues["Service contracts"])
+
     def test_independent_reproductions(self):
         for short, close_first in [(True, False), (False, True), (True, True)]:
             with self.subTest(short=short, close_first=close_first):
@@ -505,6 +536,9 @@ class Pinned(TestCase):
     def test_qualification(self):
         self.qualify_case(fixture())
 
+    def test_consumed_click_qualification(self):
+        self.qualify_case(Associations().with_guard())
+
     def test_observed_qualification(self):
         self.qualify_case(observed())
 
@@ -538,7 +572,7 @@ class Pinned(TestCase):
             ready = q.qualify(self.config, case, "test")
         report = out.getvalue()
         self.assertEqual(ready, complete, report)
-        self.assertIn("WD-08B.5a QUALIFICATION", report)
+        self.assertIn("WD-08B.5b QUALIFICATION", report)
         for marker in [
             "fixture_",
             "images.example",
