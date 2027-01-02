@@ -1,5 +1,5 @@
 // Registered entry only. Per-card bindings come from authenticated Lovelace.
-import { installAdapter } from "./russell-wall-v7.js?v=d27d487d867d";
+import { installAdapter } from "./russell-wall-v7.js?v=1ddb3544e502";
 
 const roles = {
   desk: "light",

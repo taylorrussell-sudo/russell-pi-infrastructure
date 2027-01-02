@@ -127,6 +127,27 @@ function dockURL(path) {
 // also covers replacement frames after a reconnect, without touching srcdoc.
 const frameBounds = new CSSStyleSheet();
 frameBounds.replaceSync(":host > iframe { max-height: 100%; }");
+// Mountain's documented overlay inset is for a dock *inside* the frame.
+// Only the loopback loader delegates to the saved HA iframe. Keep the stored
+// configuration, any unrelated fragment, and all navigation options intact.
+function panelCard(card) {
+  if (
+    location.origin !== "http://127.0.0.1:8123" ||
+    card.type !== "custom:russell-wall-whitewater" ||
+    card.kiosk_card?.type !== "iframe"
+  )
+    return card;
+  const kiosk = card.kiosk_card;
+  if (
+    typeof kiosk.url !== "string" ||
+    !kiosk.url ||
+    /#(?!$|dock-clearance=\d{1,3}$)/.test(kiosk.url)
+  )
+    return card;
+  const url = kiosk.url.split("#")[0] + "#dock-clearance=0";
+  return { ...card, kiosk_card: { ...kiosk, url } };
+}
+
 class Wall extends HTMLElement {
   constructor() {
     super();
@@ -137,15 +158,42 @@ class Wall extends HTMLElement {
       const theme =
         window.__russellWallThemeSettingsV1?.get?.()?.effectiveTheme;
       this.toggleAttribute("light", theme === "light");
-      const top = Math.max(0, this.getBoundingClientRect().top);
-      const height =
-        Math.floor((window.visualViewport?.height ?? innerHeight) - top) + "px";
-      if (this.style.getPropertyValue("--available") !== height)
-        this.style.setProperty("--available", height);
+      // DOMRects and visualViewport offsets share layout viewport coordinates.
+      // HA may already have padded its view for the toolbar and safe areas.
+      const box = this.getBoundingClientRect();
+      const vp = window.visualViewport;
+      const y = vp?.offsetTop ?? 0;
+      const height = vp?.height ?? innerHeight;
+      if (!height || !box.width) return;
+      const top = box.top - y;
+      const home = this.child?.matches("russell-home-layout-v7-card");
+      if (home) {
+        const style = getComputedStyle(this);
+        const header = parseFloat(style.getPropertyValue("--header-height"));
+        const safe =
+          parseFloat(
+            style.getPropertyValue("--safe-top") ||
+              style.getPropertyValue("--safe-area-inset-top"),
+          ) || 0;
+        this.child.toggleAttribute(
+          "native-title",
+          header > 0 && box.top >= safe + header,
+        );
+      }
+      const px = (name, n) => {
+        const value = n + "px";
+        if (this.style.getPropertyValue(name) !== value)
+          this.style.setProperty(name, value);
+      };
+      px("--available", Math.max(0, Math.floor(height - top)));
+      px("--covered-top", top);
+      px("--covered-left", Math.max(0, box.left));
+      px("--covered-right", Math.max(0, innerWidth - box.right));
       for (const link of this.shadowRoot.querySelectorAll("a")) {
-        if (link.pathname === location.pathname)
-          link.setAttribute("aria-current", "page");
-        else link.removeAttribute("aria-current");
+        if (link.pathname === location.pathname) {
+          if (!link.hasAttribute("aria-current"))
+            link.setAttribute("aria-current", "page");
+        } else link.removeAttribute("aria-current");
       }
     };
   }
@@ -164,7 +212,7 @@ class Wall extends HTMLElement {
     if (!root.adoptedStyleSheets.includes(frameBounds))
       root.adoptedStyleSheets = [...root.adoptedStyleSheets, frameBounds];
     // Whitewater delegates the native loopback view to HA in its light DOM.
-    // Use the documented panel layout property without rewriting kiosk_card.
+    // Only the transient panel copy is adjusted. HA owns the actual iframe.
     let nativeObserver;
     if (
       child.matches("russell-wall-whitewater") &&
@@ -208,16 +256,86 @@ class Wall extends HTMLElement {
 
   .shell {
     display: grid;
-    height: var(--available, 100dvh);
     grid-template-rows: minmax(0, 1fr) auto;
-    padding: var(--safe-top, env(safe-area-inset-top)) env(safe-area-inset-right)
-      var(--safe, env(safe-area-inset-bottom)) env(safe-area-inset-left);
-    background: var(--page);
+    --top: var(--safe-top, var(--safe-area-inset-top, env(safe-area-inset-top, 0px)));
+    --bottom: var(--safe, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+    --reserved: var(--view-container-inset-bottom, 0px);
+    /* Paint through HA's reserved safe area without adding to its layout. */
+    --left: min(var(--covered-left, 0px), var(--view-container-inset-left, 0px));
+    --right: min(var(--covered-right, 0px), var(--view-container-inset-right, 0px));
+    margin: 0 calc(-1 * var(--right)) calc(-1 * var(--reserved)) calc(-1 * var(--left));
+    height: max(0px, calc(var(--available, 100dvh) - var(--view-container-padding-bottom, 0px)));
+    padding-top: max(0px, var(--top) - var(--covered-top, 0px));
+    padding-bottom: max(var(--bottom), var(--reserved));
+    padding-left: calc(var(--left) + max(0px, var(--safe-area-inset-left, env(safe-area-inset-left, 0px)) - var(--covered-left, 0px)));
+    padding-right: calc(var(--right) + max(0px, var(--safe-area-inset-right, env(safe-area-inset-right, 0px)) - var(--covered-right, 0px)));
+    background: var(--wall-surround, var(--page));
+  }
+  /* Select by mounted card, independent of private route names. Only the
+     shell and dock consume these colours. No frame reads or theme writes. */
+  .shell:has(> main > russell-wall-whitewater) {
+    --wall-surround: #0d1b28;
+    --wall-dock: #15283a;
+    --wall-line: #324d63;
+    --wall-muted: #b5cadd;
+    --wall-active: #89d9ff;
+    --wall-label: #0e1e30;
+  }
+  :host([light]) .shell:has(> main > russell-wall-whitewater) {
+    --wall-surround: #eaf1f6;
+    --wall-dock: #fff;
+    --wall-line: #ccdce7;
+    --wall-muted: #455f74;
+    --wall-active: #00668f;
+    --wall-label: #fff;
+  }
+  .shell:has(> main > :is(russell-music-v01-card, russell-music-v02-card)) {
+    --wall-surround: #191e19;
+    --wall-dock: #222922;
+    --wall-line: #39443a;
+    --wall-muted: #bfc8b8;
+    --wall-active: #becfae;
+    --wall-label: #1d2e1c;
+  }
+  .shell:has(> main > :is(russell-music-v01-card, russell-music-v02-card)[data-resolved-theme="light"]) {
+    --wall-surround: #f2f0e9;
+    --wall-dock: #fbfaf5;
+    --wall-line: #dedfd3;
+    --wall-muted: #575f52;
+    --wall-active: #40593d;
+    --wall-label: #fffdf5;
+  }
+  .shell:has(> main > hui-iframe-card) {
+    --wall-surround: #101010;
+    --wall-dock: #202020;
+    --wall-line: #383838;
+    --wall-muted: #bfbfbf;
+    --wall-active: #e4e4e4;
+    --wall-label: #101010;
+  }
+  .shell:has(> main > russell-chores-family) {
+    --wall-surround: var(--primary-background-color, #f4f5f1);
+    --wall-dock: var(--card-background-color, #fff);
+    --wall-line: var(--divider-color, #dce2da);
+    --wall-active: var(--primary-text-color, #202721);
+    --wall-muted: color-mix(in srgb, var(--wall-active) 80%, var(--wall-dock));
+    --wall-label: var(--wall-dock);
   }
   main {
     overflow: auto;
     contain: paint;
+    container-type: size;
     overscroll-behavior: contain;
+  }
+  /* Both applications expose their own viewport hooks. The dock occupies
+     a separate grid row, so neither needs any internal dock clearance. */
+  main > :is(russell-music-v01-card, russell-music-v02-card) {
+    --russell-music-host-inset: calc(100svh - 100cqh);
+    --russell-music-dock-clearance: 0px;
+  }
+  main > russell-chores-family {
+    --russell-chores-viewport-height: 100cqh;
+    --russell-dock-clearance: 0px;
   }
   main > :is(russell-wall-calendar, russell-wall-whitewater) {
     height: 100%;
@@ -234,11 +352,11 @@ class Wall extends HTMLElement {
     margin: 1em auto 1.5em;
     padding: 0.48em;
     border-radius: 1.65em;
-    background: var(--dock);
-    color: var(--muted);
+    background: var(--wall-dock, var(--dock));
+    color: var(--wall-muted, var(--muted));
     box-shadow:
       0 6px 22px #0002,
-      inset 0 0 0 1px var(--edge);
+      inset 0 0 0 1px var(--wall-line, var(--edge));
     font:
       500 clamp(14px, 0.95vw, 18px) / 1.2 Inter,
       system-ui,
@@ -253,11 +371,11 @@ class Wall extends HTMLElement {
     border-radius: 1.2em;
   }
   a[aria-current] {
-    background: var(--on);
-    color: var(--text);
+    background: var(--wall-active, var(--on));
+    color: var(--wall-label, var(--text));
   }
   :host([light]) a[aria-current] {
-    background: #cce5d4;
+    background: var(--wall-active, #cce5d4);
   }
   @media (max-width: 950px), (max-height: 640px) {
     nav {
@@ -274,7 +392,7 @@ class Wall extends HTMLElement {
     }
   }
 </style><div class="shell"><main></main><nav aria-label="Wall">${labels.map((name, i) => `<a href="${dockURL(routes[i])}">${icon(name)}${name}</a>`).join("")}</nav></div>`;
-    this.child = helpers.createCardElement(card);
+    this.child = helpers.createCardElement(panelCard(card));
     if (this.child.matches("hui-iframe-card")) this.child.layout = "panel";
     if (this.current) this.child.hass = this.current;
     this.shadowRoot.querySelector("main").append(this.child);
@@ -297,6 +415,17 @@ class Wall extends HTMLElement {
   connectedCallback() {
     this.boundFrame();
     this.events = new AbortController();
+    const schedule = () => {
+      if (this.frameRequest) return;
+      this.frameRequest = requestAnimationFrame(() => {
+        this.frameRequest = 0;
+        this.refresh();
+      });
+    };
+    // Responsive panel reflow can move the shell without a window resize.
+    this.resize = new ResizeObserver(schedule);
+    const parent = this.parentElement ?? this.getRootNode().host;
+    if (parent) this.resize.observe(parent);
     for (const [node, event] of [
       [window, "resize"],
       [window, "pageshow"],
@@ -304,12 +433,13 @@ class Wall extends HTMLElement {
       [window, "popstate"],
       [document, "visibilitychange"],
       [window.visualViewport, "resize"],
+      [window.visualViewport, "scroll"],
     ])
-      node?.addEventListener(event, this.refresh, {
+      node?.addEventListener(event, schedule, {
         signal: this.events.signal,
       });
     watchTheme(this);
-    requestAnimationFrame(this.refresh);
+    schedule();
   }
   disconnectedCallback() {
     this.stop?.();
@@ -317,6 +447,9 @@ class Wall extends HTMLElement {
     this.releaseBounds?.();
     this.releaseBounds = null;
     this.events.abort();
+    this.resize.disconnect();
+    cancelAnimationFrame(this.frameRequest);
+    this.frameRequest = 0;
   }
 }
 customElements.define("russell-wall-v7", Wall);
@@ -417,9 +550,10 @@ function vehicle(v, charger, art) {
     : v.stale
       ? "Stale data"
       : escape(v.status);
-  const image = v.originalImage
-    ? '<img alt="Black IONIQ 5" crossorigin="anonymous" referrerpolicy="no-referrer">'
-    : typeof art === "string" && /^\/local\/[\w/-]+\.(png|webp|jpg)$/i.test(art)
+  const image =
+    !v.originalImage &&
+    typeof art === "string" &&
+    /^\/local\/[\w/-]+\.(png|webp|jpg)$/i.test(art)
       ? `<img alt="Black IONIQ 5" src="${art}">`
       : "";
   return `<section class="car">
@@ -475,6 +609,17 @@ class Home extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this.shadowRoot.innerHTML = `<style>${base}${styles}</style><div class="page"></div><dialog aria-labelledby="title"></dialog>`;
     this.page = this.shadowRoot.querySelector(".page");
+    this.resumeArt = () => {
+      const art = this.artwork;
+      if (
+        art?.retryAt &&
+        Date.now() >= art.retryAt &&
+        !document.hidden &&
+        this.isConnected &&
+        this.model.art === art.src
+      )
+        this.loadArtwork(art);
+    };
     this.dialog = this.shadowRoot.querySelector("dialog");
     this.dialog.addEventListener("cancel", () => {
       this.panel = null;
@@ -504,7 +649,7 @@ class Home extends HTMLElement {
   }
   setConfig(config) {
     this.dialog.close();
-    this.failedArt = null;
+    this.clearArtwork();
     this.binding = undefined;
     if (this.isConnected) this.update();
     if (typeof adapter === "function")
@@ -529,7 +674,11 @@ class Home extends HTMLElement {
     watchTheme(this);
     document.addEventListener("visibilitychange", this.refresh);
     window.addEventListener("pageshow", this.refresh);
+    window.addEventListener("online", this.resumeArt);
+    window.addEventListener("pageshow", this.resumeArt);
+    document.addEventListener("visibilitychange", this.resumeArt);
     this.refresh();
+    this.resumeArt();
   }
   disconnectedCallback() {
     this.dialog.close();
@@ -541,6 +690,10 @@ class Home extends HTMLElement {
     this.stop = this.authority = null;
     document.removeEventListener("visibilitychange", this.refresh);
     window.removeEventListener("pageshow", this.refresh);
+    window.removeEventListener("online", this.resumeArt);
+    window.removeEventListener("pageshow", this.resumeArt);
+    document.removeEventListener("visibilitychange", this.resumeArt);
+    clearTimeout(this.artTimer);
   }
   set hass(value) {
     if (
@@ -580,34 +733,73 @@ class Home extends HTMLElement {
     if (this.dialog.open && ["systems", "sauna", "group"].includes(this.panel))
       this.open(this.panel);
     if (html === this.last && this.lastArt === this.model.art) return;
+    const hadSource = this.lastArt;
     this.lastArt = this.model.art;
     this.last = html;
     const focus = this.shadowRoot.activeElement?.dataset.action;
-    const original = this.page.querySelector("img[crossorigin]");
     this.page.innerHTML = html;
-    const image = this.page.querySelector("img");
-    if (image && this.model.vehicle?.originalImage) {
-      const src = this.model.art;
-      const unavailable = () => {
-        if (!this.page.contains(image)) return;
-        this.failedArt = src;
-        const notice = document.createElement("small");
-        notice.textContent = "Image unavailable";
-        image.replaceWith(notice);
-      };
-      if (this.failedArt === src) unavailable();
-      else if (original?.getAttribute("src") === src)
-        image.replaceWith(original);
-      else {
-        image.addEventListener("error", unavailable, { once: true });
-        image.src = src;
-      }
-    } else
-      image?.addEventListener("error", () => image.remove(), { once: true });
+    const src = this.model.vehicle?.originalImage && this.model.art;
+    // A temporary loss of HA state clears the rendered view, but must not
+    // reset a failed request's cooldown or start a second in-flight request.
+    if (src && this.artwork && this.artwork.src !== src) this.clearArtwork();
+    if (src) {
+      if (!this.artwork) {
+        this.artwork = { src, attempts: 0 };
+        this.loadArtwork(this.artwork);
+      } else if (this.artwork.ready) this.placeArtwork(this.artwork.image);
+      else if (!hadSource) this.resumeArt();
+    } else {
+      const local = this.page.querySelector(".metrics img");
+      local?.addEventListener("error", () => local.remove(), { once: true });
+    }
     if (focus && !this.dialog.open)
       this.page
         .querySelector(`[data-action="${focus}"]`)
         ?.focus({ preventScroll: true });
+  }
+  clearArtwork() {
+    clearTimeout(this.artTimer);
+    this.artwork = null;
+  }
+  placeArtwork(image) {
+    const slot = document.createElement("span");
+    slot.className = "art";
+    slot.append(image);
+    this.page.querySelector(".metrics").append(slot);
+  }
+  loadArtwork(art) {
+    clearTimeout(this.artTimer);
+    art.retryAt = 0;
+    art.attempts++;
+    const image = new Image();
+    art.image = image;
+    image.alt = "Black IONIQ 5";
+    image.crossOrigin = "anonymous";
+    image.referrerPolicy = "no-referrer";
+    const failed = () => {
+      if (art !== this.artwork || image !== art.image) return;
+      art.image = null;
+      // One delayed retry. Further attempts require a real lifecycle event
+      // after cooldown. A sensor change or minute tick never retries.
+      const delay = art.attempts === 1 ? 30000 : 300000;
+      art.retryAt = Date.now() + delay;
+      if (art.attempts === 1 && this.isConnected)
+        this.artTimer = setTimeout(this.resumeArt, delay);
+    };
+    image.onerror = failed;
+    image.onload = async () => {
+      try {
+        await image.decode();
+      } catch {
+        failed();
+        return;
+      }
+      if (art !== this.artwork || image !== art.image) return;
+      if (!image.naturalWidth || !image.naturalHeight) return failed();
+      art.ready = true;
+      if (this.model.art === art.src) this.placeArtwork(image);
+    };
+    image.src = art.src;
   }
   open(id) {
     const m = this.model;
@@ -1026,6 +1218,25 @@ const styles = /* css */ `
     max-height: 7em;
     object-fit: contain;
   }
+  .metrics:has(.art) {
+    flex: 1;
+    margin-block: 0.7em;
+  }
+  .metrics:has(.art) + .charger {
+    margin-bottom: min(1.5em, 3cqh);
+  }
+  .art {
+    position: relative;
+    align-self: stretch;
+    width: 52%;
+  }
+  .art img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    max-height: none;
+  }
   .readout {
     align-items: baseline;
   }
@@ -1113,6 +1324,17 @@ const styles = /* css */ `
     }
     h1 {
       font-size: 2em;
+    }
+    :host([native-title]) h1 {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      clip-path: inset(50%);
+      overflow: hidden;
+    }
+    :host([native-title]) .outside {
+      margin-left: 0;
+      margin-right: auto;
     }
     time,
     header button span,
@@ -1208,6 +1430,18 @@ const styles = /* css */ `
     .track {
       margin-top: 4px;
       height: 6px;
+    }
+    .metrics:has(.art) {
+      flex: none;
+      margin: 0;
+    }
+    .metrics:has(.art) + .charger {
+      margin-bottom: 0;
+    }
+    .art {
+      width: 42%;
+      height: 52px;
+      align-self: center;
     }
     .metrics img {
       max-height: 52px;

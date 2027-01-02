@@ -1,4 +1,14 @@
-# Russell Wall Home v7 · WD-08B
+# Russell Wall Home v7 · WD-08C
+
+For the deployed v7 dashboard, use the [correction handoff and synthetic
+comparisons](WD-08C-2027-01-02.md) and [pinned update and rollback](UPDATE.md).
+The correction is for review. Provider verification, deployment, encrypted
+recovery verification and full physical acceptance are separate decisions.
+
+## Historical WD-08B baseline
+
+The following links and captures describe the original v6 transition only.
+Skip that procedure on an existing v7 installation.
 
 **WD-08B.5 · Ready for independent review. Installation requires private
 source qualification.** [Frozen design](DESIGN.md) · [Implementation handoff](WD-08B.5-2027-01-02.md) ·
