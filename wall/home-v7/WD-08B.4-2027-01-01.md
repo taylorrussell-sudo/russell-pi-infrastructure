@@ -1,5 +1,7 @@
 # WD-08B.4 · 2027-01-01 UTC · PR #14
 
+> Historical record. [WD-08B.5](WD-08B.5-2027-01-02.md) supersedes the source assumptions, image policy and installation procedure below.
+
 **Ready for independent review. Installation is blocked pending the private
 qualification result and recovery evidence.** The next action is the one
 pinned command in [PR #14](https://github.com/taylorrussell-sudo/russell-pi-infrastructure/pull/14).

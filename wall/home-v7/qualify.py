@@ -1,4 +1,4 @@
-"""Owner-local WD-08B.4. Default never writes to HA or invokes backup tools."""
+"""Owner-local WD-08B.5. Default never writes to HA or invokes backup tools."""
 
 import os
 from pathlib import Path
@@ -120,9 +120,7 @@ def runtime(config, restored, aliases, profile):
                     if k in attr
                 )
             if role == "charger":
-                facts.append(
-                    "mapped" if row[1] in profile.get("states", {}) else "unmapped"
-                )
+                facts.append("direct state")
             if role == "link":
                 facts.append("binary" if row[1] in ("on", "off") else "unknown")
             result.append(alias + "=" + "/".join(facts or ["unknown"]))
@@ -205,6 +203,13 @@ def qualify(config, case, revision, restored=None):
             " / ".join(reasons),
             "BLOCKED" if unsupported or "home" not in found else "REVIEW",
         )
+    mark(
+        "Control source",
+        ""
+        if not (set(ev.issues) - {"Artwork"})
+        else "resolve indicated pinned source checks",
+        "BLOCKED",
+    )
     aliases = {}
     if "home" in found:
         try:
@@ -238,6 +243,12 @@ def qualify(config, case, revision, restored=None):
         else "original stores or dependencies incomplete",
         "BLOCKED",
     )
+    if isinstance(profile.get("artwork"), dict) and "remote" in profile["artwork"]:
+        mark(
+            "Artwork approval",
+            "confirm original host trust, provider rights and direct anonymous image policy before staging",
+            "REVIEW",
+        )
     # The following evidence may be absent without suppressing source checks.
     try:
         rc.receipt(config, rc.Host())
@@ -254,7 +265,7 @@ def qualify(config, case, revision, restored=None):
     except Exception:
         mark(
             "Recovery evidence",
-            "no matching restored stores and selected artwork with metadata",
+            "no matching restored stores with metadata",
             "REVIEW",
         )
     mark(
@@ -272,7 +283,7 @@ def qualify(config, case, revision, restored=None):
         ev.lines.append("Historical attributes only  " + history)
     mark(
         "Runtime",
-        "verify session grants, services, °C bounds and step, units, charger enum and report availability in HA"
+        "verify session grants, services, °C bounds/step, outside temperature, power units, connection and direct E17 state"
         + ("" if history else " (no eligible offline recorder)"),
         "REVIEW",
     )
@@ -285,10 +296,11 @@ def qualify(config, case, revision, restored=None):
             dict(revision=revision, profile=profile, ids=ids, key=key),
         )
         mark("Private candidate")
+        mark("Candidate completeness", "" if key else "partial results only", "BLOCKED")
     except Exception:
         mark("Private candidate", "new private workspace required")
         key = None
-    print("WD-08B.4 QUALIFICATION")
+    print("WD-08B.5 QUALIFICATION")
     if status["Candidate integrity"] == "PASS" and re.fullmatch(
         "[a-f0-9]{40}", revision
     ):
@@ -321,7 +333,14 @@ def follow(mode, config, case, revision):
             action, config, files, profile, case / "bundle", key, restore, iv.analyze
         )
 
-    if mode == "stage":
+    if mode in ("stage", "stage-approved-image"):
+        remote = (
+            isinstance(profile.get("artwork"), dict) and "remote" in profile["artwork"]
+        )
+        m.check(
+            not remote or mode == "stage-approved-image",
+            "owner approval of original image required",
+        )
         m.check(not os.path.lexists(case / "bundle"), "private stage already exists")
         run("baseline")
         dest, proof = rc.checkpoint(config, case, profile)

@@ -1,5 +1,5 @@
 // Registered entry only. Per-card bindings come from authenticated Lovelace.
-import { installAdapter } from "./russell-wall-v7.js?v=3cf45e585a3d";
+import { installAdapter } from "./russell-wall-v7.js?v=d27d487d867d";
 
 const roles = {
   desk: "light",
@@ -69,15 +69,16 @@ function theme(format) {
   return {
     preferences,
     async save(p) {
-      requireValue(preferences());
-      if (p === null) await api().reset();
+      const current = preferences();
+      requireValue(current);
+      if (p === null) requireValue((await api().reset()) !== false);
       else {
         requireValue(preferencesValid(p));
-        await api().set({
-          mode: p.mode,
-          lightStart: encode(p.light),
-          darkStart: encode(p.dark),
-        });
+        const patch = {};
+        if (current.mode !== p.mode) patch.mode = p.mode;
+        if (current.light !== p.light) patch.lightStart = encode(p.light);
+        if (current.dark !== p.dark) patch.darkStart = encode(p.dark);
+        requireValue((await api().set(patch)) !== false);
       }
       const result = preferences();
       requireValue(
@@ -86,7 +87,9 @@ function theme(format) {
             ? result.mode === p.mode &&
               result.light === p.light &&
               result.dark === p.dark
-            : result.light === "07:00" && result.dark === "19:00"),
+            : result.mode === "auto" &&
+              result.light === "07:00" &&
+              result.dark === "19:00"),
       );
     },
   };
@@ -135,11 +138,38 @@ function permitted(h) {
     !h.user.group_ids?.includes("system-read-only")
   );
 }
+// The owner authorizes exactly the original reference at private staging.
+// Treat the dashboard value as untrusted even after source verification.
+function originalImage(src) {
+  if (
+    typeof src !== "string" ||
+    src.length > 2048 ||
+    !/^https:\/\/(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z]{2,63}\/(?:[a-z0-9_./~+-]|%20)+\.(?:png|jpe?g|webp)$/i.test(
+      src,
+    )
+  )
+    return false;
+  const url = new URL(src);
+  return (
+    !/\.(local|internal|localhost|lan|home|localdomain|arpa)$/.test(
+      url.hostname,
+    ) &&
+    src.slice(src.indexOf("/", 8)) === url.pathname &&
+    !url.pathname.includes("//")
+  );
+}
 function validate(p) {
-  requireValue(p?.version === 1 && ["clock", "minutes"].includes(p.theme));
+  requireValue(
+    [1, 2].includes(p?.version) && ["clock", "minutes"].includes(p.theme),
+  );
   const ids = p.ids;
   requireValue(
-    Object.keys(ids).every((k) => Object.hasOwn(roles, k) || k === "indoor"),
+    Object.keys(ids).every(
+      (k) =>
+        Object.hasOwn(roles, k) ||
+        k === "indoor" ||
+        (p.version === 2 && k === "outside"),
+    ),
   );
   for (const [key, domain] of Object.entries(roles))
     requireValue(new RegExp("^" + domain + "\\.[a-z0-9_]+$").test(ids[key]));
@@ -155,22 +185,50 @@ function validate(p) {
           ![ids.fan, ids.radon].includes(v),
       ),
   );
-  requireValue(["any", "all"].includes(p.group));
-  requireValue(
-    ["connected", "charging"].includes(p.link) &&
-      ["on", "off"].includes(p.positive),
-  );
-  requireValue(
-    Object.values(p.states).length &&
-      Object.values(p.states).every((v) =>
-        ["Standby", "Charging", "Disconnected", "Fault", "Idle"].includes(v),
+  if (p.version === 2) {
+    const t = p.threshold;
+    requireValue(
+      p.theme === "minutes" &&
+        ids.indoor &&
+        (!Object.hasOwn(ids, "outside") ||
+          /^sensor\.[a-z0-9_]+$/.test(ids.outside)) &&
+        p.members.length === 2 &&
+        p.members.every((x) => x.startsWith("switch.")) &&
+        p.group === "all" &&
+        ["indicator", "connected"].includes(p.link) &&
+        p.positive === "on" &&
+        [">", ">="].includes(t?.operator) &&
+        Number.isFinite(t.value) &&
+        (t.value > 0 || (t.value === 0 && t.operator === ">")) &&
+        originalImage(p.art) &&
+        scripts.every((k) => p.actions[k] === "start") &&
+        ["warm", "frost", "departure"].every((k) => p.confirm.includes(k)) &&
+        p.confirm.length === 3 &&
+        ["desk", "patio", "fan", "members"].every(
+          (k) => p.actions[k] === "toggle",
+        ) &&
+        ["tree", "spark"].every(
+          (k) => p.details.includes(k) && p.actions[k] === "explicit",
+        ),
+    );
+  } else {
+    requireValue(["any", "all"].includes(p.group));
+    requireValue(
+      ["connected", "charging"].includes(p.link) &&
+        ["on", "off"].includes(p.positive),
+    );
+    requireValue(
+      Object.values(p.states).length &&
+        Object.values(p.states).every((v) =>
+          ["Standby", "Charging", "Disconnected", "Fault", "Idle"].includes(v),
+        ),
+    );
+    requireValue(
+      ["vehicle", "charger"].every(
+        (k) => Number.isInteger(p.age[k]) && p.age[k] > 0,
       ),
-  );
-  requireValue(
-    ["vehicle", "charger"].every(
-      (k) => Number.isInteger(p.age[k]) && p.age[k] > 0,
-    ),
-  );
+    );
+  }
   requireValue(p.details.every((k) => tiles.includes(k)));
   for (const k of scripts) {
     requireValue(["start", "direct"].includes(p.actions[k]));
@@ -185,7 +243,85 @@ function validate(p) {
     p.confirm.every((k) => scripts.includes(k)) &&
       p.confirm.includes("departure"),
   );
-  requireValue(!p.art || /^\/local\/[\w/-]+\.(png|webp|jpg)$/i.test(p.art));
+  requireValue(
+    p.version === 2 ||
+      !p.art ||
+      /^\/local\/[\w/-]+\.(png|webp|jpg)$/i.test(p.art),
+  );
+}
+function installedCharge(p, entity, battery, range, power) {
+  const raw = entity("charger");
+  const status = available(raw) ? raw.state.trim() : null;
+  const flag = binary(entity("link"));
+  // Apply the v6 threshold to the original E10 number, before display
+  // conversion. A connection by itself never establishes energy flow.
+  const measured = power == null ? null : numeric(entity("power").state);
+  const active =
+    measured != null &&
+    (p.threshold.operator === ">"
+      ? measured > p.threshold.value
+      : measured >= p.threshold.value);
+  const normalized = (status ?? "").replaceAll("_", " ").toLowerCase();
+  const failed =
+    /\b(fault\w*|error\w*|alarm|tripped|offline|disabled|unavailable|unknown)\b/.test(
+      normalized,
+    );
+  const conflict =
+    measured != null &&
+    (measured < 0 ||
+      (active &&
+        (flag === false ||
+          /^(idle|standby|disconnected|unplugged|not charging)$/.test(
+            normalized,
+          ))) ||
+      (!active && normalized === "charging") ||
+      (p.link === "connected" &&
+        ((flag === true && /^(disconnected|unplugged)$/.test(normalized)) ||
+          (flag === false && /^(connected|plugged in)$/.test(normalized)))));
+  const stale = (...keys) =>
+    keys.some((k) => entity(k)?.attributes?.stale === true);
+  const chargerOld = stale("power", "link", "charger");
+  const old = stale("battery", "range");
+  const reliable =
+    !!status &&
+    !failed &&
+    !chargerOld &&
+    !conflict &&
+    flag != null &&
+    measured != null;
+  const ok =
+    reliable &&
+    !old &&
+    battery != null &&
+    battery >= 0 &&
+    battery <= 100 &&
+    range != null &&
+    range >= 0;
+  const label = !reliable
+    ? "Charging unknown"
+    : active
+      ? "Charger active"
+      : p.link === "connected"
+        ? flag
+          ? "Connected · Idle"
+          : "Disconnected"
+        : "Charger idle";
+  return {
+    charger: {
+      status: status || null,
+      power: power != null && power >= 0 ? power : null,
+      stale: chargerOld,
+      conflict,
+    },
+    vehicle: {
+      battery,
+      range: range != null && range >= 0 ? Math.round(range) : null,
+      stale: old,
+      conflict,
+      status: label,
+    },
+    ok,
+  };
 }
 function bind(input, card) {
   const p = structuredClone(input);
@@ -237,7 +373,9 @@ function bind(input, card) {
     devices.string = {
       on: p.group === "all" ? levels.every(Boolean) : levels.some(Boolean),
       details: true,
-      partial: mixedUnknown,
+      partial:
+        mixedUnknown ||
+        (p.version === 2 && levels.some(Boolean) && !levels.every(Boolean)),
     };
     const c = entity("climate");
     const a = c?.attributes ?? {};
@@ -265,49 +403,81 @@ function bind(input, card) {
             c.state !== "off" &&
             has(h, "climate", "set_temperature"),
         }
-      : { details: available(c) };
+      : {
+          details: available(c),
+          indoor: ids.indoor ? measurement(entity("indoor"), "°C") : null,
+        };
     const battery = measurement(entity("battery"), "%"),
       range = measurement(entity("range"), "km");
     const watts = measurement(entity("power"), "W");
     const power =
       watts == null ? measurement(entity("power"), "kW") : watts / 1000;
-    const raw = entity("charger")?.state;
-    const status =
-      available(entity("charger")) && Object.hasOwn(p.states, raw)
-        ? p.states[raw]
-        : null;
-    const flag = binary(entity("link"));
-    const positive = flag == null ? null : flag === (p.positive === "on");
-    const charging = status === "Charging";
-    const conflict =
-      !!status &&
-      ((positive != null &&
-        (p.link === "charging"
-          ? positive !== charging
-          : (!positive && charging) ||
-            (positive && status === "Disconnected"))) ||
-        (power != null && (power < 0 || charging !== power > 0)));
-    // Apply only the two cutoffs traced to their actual source fields.
-    // Never assign the battery's reporting cadence to the range sensor.
-    const chargerReport = current(entity("charger"), p.age.charger);
-    const batteryReport = current(entity("battery"), p.age.vehicle);
-    const stale = chargerReport === false;
-    const old = batteryReport === false;
-    const reliable =
-      status &&
-      positive != null &&
-      power != null &&
-      status !== "Fault" &&
-      chargerReport === true &&
-      !conflict;
-    const ok =
-      reliable &&
-      batteryReport === true &&
-      battery != null &&
-      battery >= 0 &&
-      battery <= 100 &&
-      range != null &&
-      range >= 0;
+    const projected =
+      p.version === 2
+        ? installedCharge(p, entity, battery, range, power)
+        : legacyCharge();
+    function legacyCharge() {
+      const raw = entity("charger")?.state;
+      const status =
+        available(entity("charger")) && Object.hasOwn(p.states, raw)
+          ? p.states[raw]
+          : null;
+      const flag = binary(entity("link"));
+      const positive = flag == null ? null : flag === (p.positive === "on");
+      const charging = status === "Charging";
+      const conflict =
+        !!status &&
+        ((positive != null &&
+          (p.link === "charging"
+            ? positive !== charging
+            : (!positive && charging) ||
+              (positive && status === "Disconnected"))) ||
+          (power != null && (power < 0 || charging !== power > 0)));
+      // Apply only the two cutoffs traced to their actual source fields.
+      // Never assign the battery's reporting cadence to the range sensor.
+      const chargerReport = current(entity("charger"), p.age.charger);
+      const batteryReport = current(entity("battery"), p.age.vehicle);
+      const stale = chargerReport === false;
+      const old = batteryReport === false;
+      const reliable =
+        status &&
+        positive != null &&
+        power != null &&
+        status !== "Fault" &&
+        chargerReport === true &&
+        !conflict;
+      const ok =
+        reliable &&
+        batteryReport === true &&
+        battery != null &&
+        battery >= 0 &&
+        battery <= 100 &&
+        range != null &&
+        range >= 0;
+      return {
+        ok,
+        charger: {
+          status: chargerReport === null ? "Report time unknown" : status,
+          power: chargerReport && power >= 0 ? power : null,
+          stale,
+          conflict,
+        },
+        vehicle: {
+          battery,
+          range: range >= 0 ? range : null,
+          stale: old,
+          conflict,
+          status:
+            batteryReport === null
+              ? "Report time unknown"
+              : reliable
+                ? charging
+                  ? "Charger active"
+                  : "Charger idle"
+                : "Charging unknown",
+        },
+      };
+    }
     const fan = binary(entity("radon"));
     return {
       devices,
@@ -315,34 +485,20 @@ function bind(input, card) {
       christmas: !mixedUnknown && scriptReady(h, "christmas"),
       climate,
       art: p.art,
-      outside:
-        available(weather) && weather.attributes?.temperature_unit === "°C"
+      outside: ids.outside
+        ? measurement(entity("outside"), "°C")
+        : available(weather) && weather.attributes?.temperature_unit === "°C"
           ? numeric(weather.attributes.temperature)
           : null,
       sunny: weather?.state === "sunny",
       departure: scriptReady(h, "departure"),
       radon: { status: fan == null ? null : fan ? "On" : "Off" },
-      charger: {
-        status: chargerReport === null ? "Report time unknown" : status,
-        power: chargerReport && power >= 0 ? power : null,
-        stale,
-        conflict,
-      },
+      charger: projected.charger,
       vehicle: {
-        battery,
-        range: range >= 0 ? range : null,
-        stale: old,
-        conflict,
-        status:
-          batteryReport === null
-            ? "Report time unknown"
-            : reliable
-              ? charging
-                ? "Charger active"
-                : "Charger idle"
-              : "Charging unknown",
-        warm: !!ok && scriptReady(h, "warm"),
-        frost: !!ok && scriptReady(h, "frost"),
+        ...projected.vehicle,
+        originalImage: p.version === 2,
+        warm: projected.ok && scriptReady(h, "warm"),
+        frost: projected.ok && scriptReady(h, "frost"),
       },
     };
   }
@@ -411,7 +567,10 @@ function bind(input, card) {
       if (id === "info-" + k) return details(k);
       if (id === "toggle-" + k) return change(k, ids[k]);
     }
-    const k = id === "confirm" ? "departure" : id;
+    const vehicleConfirm = p.version === 2 && id === "confirm-vehicle";
+    const k = id === "confirm" ? "departure" : vehicleConfirm ? card.panel : id;
+    if (vehicleConfirm)
+      requireValue(["warm", "frost"].includes(k) && card.dialog.open);
     requireValue(scripts.includes(k) && scriptReady(h, k));
     if (k === "departure")
       requireValue(
@@ -421,7 +580,11 @@ function bind(input, card) {
       requireValue(
         k === "christmas" ? groupOpen && model.christmas : model.vehicle[k],
       );
-      if (
+      if (p.version === 2 && ["warm", "frost"].includes(k)) {
+        requireValue(vehicleConfirm);
+        card.panel = null;
+        card.dialog.close();
+      } else if (
         p.confirm.includes(k) &&
         !window.confirm(
           {
@@ -448,7 +611,12 @@ function bind(input, card) {
       p.actions[k] === "direct" ? {} : { entity_id: ids[k] },
     );
   }
-  const binding = { read: project, intent, ...theme(p.theme) };
+  const binding = {
+    vehiclePanel: p.version === 2,
+    read: project,
+    intent,
+    ...theme(p.theme),
+  };
   return binding;
 }
 installAdapter(bind);

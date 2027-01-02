@@ -286,7 +286,7 @@ class Migration(unittest.TestCase):
         found = m.resources(self.config, self.items)
         out = io.StringIO()
         with redirect_stdout(out):
-            print(*iv.analyze(found, self.config).lines)
+            print(*iv.analyze_legacy_sample(found, self.config).lines)
         self.assertNotIn("fixture", out.getvalue())
         self.assertIn("callService", out.getvalue())
         with self.assertRaises(m.Stop):

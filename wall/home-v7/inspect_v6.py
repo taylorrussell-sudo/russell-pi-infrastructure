@@ -61,6 +61,7 @@ def key(name):
 
 class Text:
     def __init__(self, raw):
+        self.literal_source = raw
         self.literals = {}
 
         def hide(match):
@@ -175,7 +176,7 @@ def roles(t, aliases, e):
     return by_id
 
 
-def artwork(t, config, e):
+def artwork(t, config, e, original=False):
     values = set()
     for s in t.literals.values():
         for tag in re.findall(r"<img\b[^>]*>", s, re.I):
@@ -198,6 +199,15 @@ def artwork(t, config, e):
     src = next(iter(values))
     if not src or any(x in src for x in ("$", "\\", "<")):
         e.add("Artwork", "dynamic img expression")
+        return
+    if original:
+        if m.original_image(src) and src in t.literal_source:
+            e.profile["artwork"] = {"remote": src}
+            e.lines.append(
+                "Artwork  original HTTPS image · trust and usage approval required"
+            )
+        else:
+            e.add("Artwork", "original image outside restricted HTTPS policy")
         return
     if src.startswith(("https://", "http://", "//")):
         e.add("Artwork", "remote img, original approved local copy required")
@@ -932,7 +942,8 @@ def structure(t, by_id, e):
         e.lines.append("Helper uses  " + " | ".join(edges[:18]))
 
 
-def analyze(found, config):
+def analyze_legacy_sample(found, config):
+    """Historical synthetic examples only. Never selected by qualification."""
     e = Evidence()
     t = Text(found.get("home", ""))
     e.profile["source_sha256"] = m.sha(found.get("home", "").encode())
@@ -958,4 +969,506 @@ def analyze(found, config):
         structure(t, by_id, e)
     if not found.get("home"):
         e.add("Thermostat", "missing home source")
+    return e
+
+
+# WD-08B.4A identifies these exact line windows in the pinned resources.
+# Do not use the generic recognizers above as a production fallback.
+Q = r"""['"\x60]"""
+WORD = r"""['"\x60]([a-zA-Z][\w-]*)['"\x60]"""
+
+
+class Installed:
+    """Read a fixed, already fingerprinted implementation as data only."""
+
+    def __init__(self, source):
+        self.source = source
+        self.lines = [""] + source.splitlines()
+        self.aliases = m.extract_home(source)
+        self.reverse = {v: k for k, v in self.aliases.items()}
+        self.names = defaultdict(set)
+        # Bind scalar names and literal collections also when declared
+        # before the render method. Never use labels inferred from slugs.
+        for name, value in re.findall(rf"({REF})\s*[:=]\s*({Q}[\w.]+{Q})", source):
+            if value[1:-1] in self.reverse and name not in (
+                "entity",
+                "entity_id",
+                "id",
+                "entityId",
+            ):
+                self.names[name].add(self.reverse[value[1:-1]])
+        # A tuple list can contain nested brackets. Stop at its own
+        # closing bracket, never at the first nested comma.
+        for decl in re.finditer(
+            rf"({REF})\s*[:=]\s*(?:Object\.freeze\(\s*)?\[", source
+        ):
+            depth = 1
+            for i, ch in enumerate(source[decl.end() : decl.end() + 1800]):
+                depth += (ch == "[") - (ch == "]")
+                if not depth:
+                    self.names[decl[1]].update(
+                        self.refs(source[decl.end() : decl.end() + i])
+                    )
+                    break
+
+    def line(self, a, b=None):
+        return "\n".join(self.lines[a : (b or a) + 1])
+
+    def refs(self, text):
+        result = {self.reverse[x] for x in m.LITERAL.findall(text)}
+        for name in re.findall(REF, m.LITERAL.sub("", text)):
+            result.update(self.names.get(name, ()))
+            if "." in name:
+                first, last = name.rsplit(".", 1)
+                result.update(self.names.get(first, ()))
+                result.update(self.names.get(last, ()))
+        return result
+
+    def require(self, text, *patterns):
+        return all(re.search(x, text, re.I) for x in patterns)
+
+    def handlers(self, e):
+        helper = self.line(498, 502)
+        signature = re.search(
+            rf"\basync\s+({IDENT})\s*\(\s*({IDENT})\s*,\s*({IDENT})\s*,\s*({IDENT})\s*\)",
+            helper,
+        )
+        if not signature:
+            e.add("Service contracts", "L498 shared helper signature")
+            return
+        fn, domain, service, entity = map(re.escape, signature.groups())
+        if (
+            len({domain, service, entity}) != 3
+            or len(re.findall(r"\.callService\s*\(", self.source)) != 1
+            or not self.require(
+                helper,
+                r"if\s*\(\s*!\s*this\.\w+\s*\)\s*\{?\s*return",
+                r"\btry\s*\{",
+                r"\bcatch\b",
+                rf"\.callService\s*\(\s*{domain}\s*,\s*{service}\s*,\s*\{{\s*entity_id\s*:\s*{entity}\s*,?\s*\}}\s*\)",
+            )
+        ):
+            e.add("Service contracts", "L498–502 guarded entity_id forwarding")
+        acts = {}
+        for line in (520, 521, 522, 523, 524, 525, 526, 533, 534, 536):
+            part = self.line(line, 532 if line == 526 else line)
+            comparisons = re.findall(rf"(?:===?\s*|\bcase\s+){WORD}", part)
+            if comparisons:
+                acts[line] = comparisons[0]
+        # The action names are private. Compare them in memory with the
+        # matching HTML controls, without printing or dispatching them.
+        controls = defaultdict(list)
+        for tag in re.findall(r"<[a-zA-Z][^<>]*\bdata-action\s*=[^<>]*>", self.source):
+            match = re.search(rf"\bdata-action\s*=\s*{WORD}", tag)
+            if match:
+                controls[match[1]].append(tag)
+
+        def matches(line):
+            return controls.get(acts.get(line), [])
+
+        def tied(line, lo, hi, allowed):
+            for tag in matches(line):
+                target = re.search(r"""data-entity(?:-id)?\s*=\s*(["'])(.+?)\1""", tag)
+                if not target:
+                    return False
+                ref = target[2]
+                literal = self.reverse.get(ref)
+                refs = {literal} if literal else self.refs(ref)
+                if refs and not refs <= allowed:
+                    return False
+                simple = re.fullmatch(rf"\$\{{\s*({IDENT})\s*\}}", ref)
+                if (
+                    simple
+                    and not refs
+                    and not re.search(
+                        rf"\b{re.escape(simple[1])}\b",
+                        self.line(lo, hi).replace(ref, ""),
+                    )
+                ):
+                    return False
+                if not refs and not re.search(r"\$\{[^}]+\}", ref):
+                    return False
+            return any(
+                tag in self.line(lo, hi)
+                or self.reverse.get(
+                    re.search(r"""data-entity(?:-id)?\s*=\s*["'](.*?)["']""", tag)[1]
+                )
+                in allowed
+                for tag in matches(line)
+            )
+
+        common = self.line(509, 537)
+        if not self.require(
+            common, r"\bdataset\b", r"\baction\b", r"\bentity(?:Id)?\b"
+        ):
+            e.add("Service contracts", "L509–537 action dataset")
+        if not tied(520, 402, 412, {"E1", "E2", "E3"}):
+            e.add("Service contracts", "L402–412 quick toggle data-entity association")
+        if not tied(523, 423, 430, {"E4", "E5"}) or not tied(
+            524, 423, 430, {"E1", "E2", "E4", "E5"}
+        ):
+            e.add("Service contracts", "L423–430 explicit light or adjustment target")
+        if not tied(534, 413, 422, {"E6", "E7"}):
+            e.add("Christmas management", "L413–422 individual switch association")
+        if not all(matches(k) for k in (521, 522, 525, 533, 536)):
+            e.add("Service contracts", "management or confirmation control missing")
+        if not all(
+            matches(k) for k in (520, 521, 522, 523, 524, 525, 533, 534, 536)
+        ) or len(set(acts.values())) != len(acts):
+            e.add("Service contracts", "missing or overlapping action associations")
+
+        def call(line, *args):
+            return re.search(
+                rf"\b{fn}\s*\(\s*" + r"\s*,\s*".join(args) + r"\s*\)", self.line(line)
+            )
+
+        toggle = self.line(520)
+        src = re.search(rf"({REF})\.split\(\s*{Q}\.{Q}\s*\)\[0\]", toggle)
+        if not src or not call(
+            520, rf"(?:{REF}|{re.escape(src[0])})", rf"{Q}toggle{Q}", re.escape(src[1])
+        ):
+            e.add("Service contracts", "L520 domain split or toggle target")
+        if any(self.refs(self.line(n)) for n in (520, 523, 524, 534)):
+            e.add("Service contracts", "unexpected literal target in dataset operation")
+        explicit = self.line(523)
+        if not self.require(explicit, rf"{Q}on{Q}", rf"{Q}off{Q}") or not call(
+            523,
+            rf"{Q}light{Q}",
+            rf".*?===?\s*{Q}on{Q}\s*\?\s*{Q}turn_off{Q}\s*:\s*{Q}turn_on{Q}",
+            REF,
+        ):
+            e.add("Service contracts", "L523 explicit light state guard")
+        if not self.require(
+            self.line(524), "hass-more-info", "dispatchEvent", "entityId"
+        ):
+            e.add("Service contracts", "L524 HA detail dispatch")
+        panel = self.line(521)
+        if (
+            fn + "(" in panel
+            or not re.search(r"\b(?!if\b)\w+\s*\(|\.(?:hidden|display)\s*=", panel)
+            or not call(534, rf"{Q}switch{Q}", rf"{Q}toggle{Q}", REF)
+        ):
+            e.add("Christmas management", "L521 panel first or L534 switch toggle")
+        for n, alias in ((522, "E18"), (536, "E21")):
+            if not call(
+                n, rf"{Q}script{Q}", rf"{Q}turn_on{Q}", rf"(?:{Q}[\w.]+{Q}|{REF})"
+            ) or self.refs(self.line(n)) != {alias}:
+                e.add("Service contracts", f"L{n} {alias} script.turn_on target")
+        depart = self.line(536)
+        if (
+            not self.require(
+                depart,
+                r"\bif\s*\(",
+                r"hidden|visible|display|classList|\.open\b|offsetParent|visibility|aria-hidden",
+            )
+            or not re.search(
+                r"\b(?!if\b)\w+\s*\(|\.(?:hidden|display)\s*=", self.line(525)
+            )
+            or fn + "(" in self.line(525)
+        ):
+            e.add("Service contracts", "L525/536 departure panel and visibility guard")
+        select = self.line(526, 532)
+        pending = self.line(533)
+        # Track selection through its saved field, local read and one-shot
+        # clear. An unrelated identifier cannot replace the pending target.
+        choose = re.search(
+            rf"({REF})\s*=(?!=)\s*[^;?]{{1,180}}\?\s*({Q}[\w.]+{Q}|{REF})\s*:\s*({Q}[\w.]+{Q}|{REF})",
+            select,
+        )
+        selected = choose[1] if choose else ""
+
+        def resolves(v):
+            return (
+                self.refs(v)
+                if v.startswith(("'", '"', chr(96)))
+                else self.names.get(v, set())
+            )
+
+        # Some versions assign the ternary result to a local before saving it.
+        saved = (
+            re.search(rf"(this\.{IDENT})\s*=\s*{re.escape(selected)}\s*;", select)
+            if selected
+            else None
+        )
+        field = re.escape(saved[1] if saved else selected)
+        read = re.search(rf"({IDENT})\s*=\s*{field}\s*[,;]", pending) if field else None
+        clear = re.search(rf"{field}\s*=\s*(?:null|undefined|''|\"\")", pending)
+        submit = (
+            call(533, rf"{Q}script{Q}", rf"{Q}turn_on{Q}", re.escape(read[1]))
+            if read
+            else None
+        )
+        if (
+            not choose
+            or not re.search("frost", choose[0].split("?")[0], re.I)
+            or resolves(choose[2]) != {"E19"}
+            or resolves(choose[3]) != {"E20"}
+            or fn + "(" in select
+            or self.refs(pending)
+            or not submit
+            or not clear
+            or not read.start() < clear.start() < submit.start()
+            or not re.search(
+                r"\b(?!if\b)\w+\s*\(|\.(?:hidden|display)\s*=", select[choose.end() :]
+            )
+            or not re.search(
+                r"\b(?!if\b)\w+\s*\(|\.(?:hidden|display)\s*=",
+                pending[clear.end() : submit.start()],
+            )
+        ):
+            e.add(
+                "Service contracts",
+                "L526–533 pending vehicle selection, clear and dispatch",
+            )
+        vehicle = {v for v in re.findall(WORD, select) if v in controls}
+        separate = len(vehicle) == 2
+        if len(vehicle) == 1:
+            tags = controls[next(iter(vehicle))]
+            separate = (
+                len(tags) == 2 and sum("frost" in tag.lower() for tag in tags) == 1
+            )
+        if not separate:
+            e.add("Service contracts", "Warm cabin and Frost action associations")
+        e.profile.update(
+            actions=m.V6_ACTIONS.copy(),
+            confirm=["warm", "frost", "departure"],
+            details=["tree", "spark"],
+        )
+        if any(tag in self.line(402, 412) for tag in matches(524)):
+            e.profile["details"] += ["desk", "patio"]
+        if "Service contracts" not in e.issues:
+            e.lines.append(
+                "Actions  E1–3 toggle · E4–5 explicit + details · E6–7 switch toggle · E18–21 script.turn_on · E19–21 confirmed"
+            )
+
+    def groups(self, e):
+        for start, end, ids in (
+            (402, 412, {"E1", "E2", "E3"}),
+            (413, 422, {"E6", "E7"}),
+            (423, 430, {"E4", "E5"}),
+        ):
+            area = "Christmas management" if start == 413 else "Entity bindings"
+            if self.refs(self.line(start, end)) != ids:
+                e.add(area, f"L{start}–{end} collection membership")
+        if not self.require(self.line(423, 430), "brightness"):
+            e.add("Entity bindings", "L423–430 brightness collection")
+        group = self.line(413, 422)
+        if not self.require(
+            group,
+            rf"{Q}on{Q}",
+            r"\.length\b|\+\+|\+=|\breduce\b",
+            r"(?:===?|>=)\s*(?:2\b|[\w.]+\.length\b)",
+            r"\bpartial\w*|>\s*0|===?\s*[01]\b|some\s+on|mixed",
+        ):
+            e.add(
+                "Christmas management", "L413–422 verify partial and both-on comparison"
+            )
+        else:
+            e.profile.update(members=["E6", "E7"], group="all")
+            e.lines.append("Christmas  E6 + E7 · two on complete · one on partial")
+        # The literal inventory is already pinned. Reject contradicting
+        # associations, including swapped explicit device labels.
+        for pair in re.findall(r"[\[{]([^\[\]{}]{1,220})[\]}]", self.source):
+            ids = self.refs(pair)
+            if len(ids) != 1:
+                continue
+            for label in re.findall(
+                rf"\b(?:name|label|title)\s*:\s*{Q}([\w -]+){Q}", pair
+            ):
+                role = LABELS.get(key(label))
+                if role in m.TILES and m.V6_ROLES[role] not in ids:
+                    e.add("Entity bindings", "contradictory favourite labels")
+        if "E16" not in self.refs(self.line(396, 458)) or "E16" in self.refs(
+            self.line(509, 537)
+        ):
+            e.add("Entity bindings", "radon read-only measurement location")
+        e.profile["roles"] = m.V6_ROLES.copy()
+        # Only bind E15 to outdoor temperature if the assignment or the
+        # rendered field explicitly establishes this relationship.
+        outside = False
+        for n in range(439, 447):
+            row = self.line(n)
+            if self.refs(row) == {"E15"}:
+                name = re.search(rf"\b(?:const|let|var)\s+({IDENT})\s*=", row)
+                use = row
+                if name:
+                    use += " ".join(
+                        x
+                        for x in self.lines
+                        if re.search(rf"\b{re.escape(name[1])}\b", x)
+                        and ("$" + "{" in x or "textContent" in x)
+                    )
+                outside = bool(
+                    re.search(r"outdoor|outside|exterior|outTemp", use, re.I)
+                )
+        if outside:
+            e.profile["roles"]["outside"] = "E15"
+        e.lines.append(
+            "Outside  "
+            + (
+                "E15 explicitly associated"
+                if outside
+                else "E15 unassigned · check E8 weather temperature at runtime"
+            )
+        )
+
+    def climate(self, e):
+        native = self.line(374, 395)
+        if (
+            not self.require(native, "createCardElement", "thermostat", "weather")
+            or not {"E8", "E9"} <= self.refs(native)
+            or self.refs(self.line(439)) != {"E14"}
+            or "E9" not in self.refs(self.line(442, 444))
+        ):
+            e.add(
+                "Thermostat",
+                "L374–395 native cards or L439/442–444 independent indoor and mode sources",
+            )
+        else:
+            e.lines.append(
+                "Thermostat  native E9 · independent indoor E14 · capability-gated adjustment"
+            )
+
+    def telemetry(self, e):
+        for first, last, alias in [
+            (432, 432, "E10"),
+            (433, 433, "E11"),
+            (436, 436, "E12"),
+            (437, 438, "E13"),
+            (446, 446, "E17"),
+        ]:
+            if self.refs(self.line(first, last)) != {alias}:
+                e.add("Vehicle", f"L{first} {alias} source mismatch")
+        formula = self.line(434)
+        cmp = re.findall(r"(>=?)\s*(\d+(?:\.\d+)?|\.\d+)\b(?=\s*[?):;&|,])", formula)
+        binary = re.search(rf"\b(?:const|let|var)\s+({IDENT})\s*=", self.line(433))
+        if (
+            not self.require(self.line(433), rf"===?\s*{Q}on{Q}")
+            or len(cmp) != 1
+            or not re.search("charg", formula, re.I)
+            or "?" not in formula
+            or not self.require(self.line(435), "kw|watt|1000|toFixed|round")
+        ):
+            e.add(
+                "Vehicle",
+                "L433–435 binary on, numeric threshold, labels or display conversion",
+            )
+            return
+        operator, raw = cmp[0]
+        value = float(raw)
+        if operator == ">=" and value == 0:
+            e.add("Vehicle", "ambiguous zero-power charging state")
+            return
+        connected = binary and re.search(
+            rf"(?<![!\w]){re.escape(binary[1])}\s*\?\s*{Q}(?:connected|plugged(?: in)?|vehicle connected|plugged-in){Q}",
+            formula,
+            re.I,
+        )
+        e.profile.update(
+            threshold={"operator": operator, "value": value},
+            link="connected" if connected else "indicator",
+            positive="on",
+        )
+        e.lines.append(
+            "Vehicle  E10 raw power "
+            + operator
+            + " "
+            + str(value)
+            + " · E11 "
+            + e.profile["link"]
+            + " · E12 % · E13 range · E17 direct"
+        )
+
+    def theme(self, settings, e):
+        lines = [""] + settings.splitlines()
+
+        def span(a, b):
+            return "\n".join(lines[a : b + 1])
+
+        defaults = span(5, 5)
+        if not self.require(
+            defaults,
+            rf"mode\s*:\s*{Q}auto{Q}",
+            r"lightStart\s*:\s*(?:420|7\s*\*\s*60)\b",
+            r"darkStart\s*:\s*(?:1140|19\s*\*\s*60)\b",
+            r"freeze",
+        ):
+            e.add("Theme writer", "L5 verify frozen auto 420/1140 minute defaults")
+        if not (
+            self.require(span(6, 7), "isInteger", r"\b15\b", "lightStart", "darkStart")
+            and self.require(span(16, 16), "effectiveTheme")
+            and self.require(
+                span(24, 30),
+                r"\.\.\.[\w$]+\s*,\s*\.\.\.[\w$]+",
+                "lightStart",
+                "darkStart",
+                "false",
+                "true",
+            )
+            and self.require(span(32, 33), "subscribe", "reset", r"\bset\s*\(")
+            and self.require(self.line(480, 487), r"\.set\s*\(")
+            and self.require(self.line(517, 518), r"\bmode\b", r"\breset\b")
+        ):
+            e.add(
+                "Theme writer",
+                "guarded patch writer, schedule, subscription or reset shape",
+            )
+        if "Theme writer" not in e.issues:
+            e.profile["theme"] = "minutes"
+            e.lines.append(
+                "Display  get · set(patch) · reset · subscribe · 07:00–19:00 minutes"
+            )
+
+
+def analyze(found, config):
+    """Only production path. A failed pin can never fall back to generic parsing."""
+    e = Evidence()
+
+    def verified(k):
+        data = found.get(k, "").encode()
+        return (len(data), m.sha(data)) == m.PINS[k]
+
+    if not verified("home"):
+        for area in (
+            "Entity bindings",
+            "Service contracts",
+            "Christmas management",
+            "Thermostat",
+            "Vehicle",
+            "Artwork",
+            "Theme writer",
+        ):
+            e.add(area, "pinned Home unavailable")
+        return e
+    source = found["home"]
+    try:
+        view = Installed(source)
+    except Exception:
+        for area in (
+            "Entity bindings",
+            "Christmas management",
+            "Service contracts",
+            "Thermostat",
+            "Vehicle",
+            "Artwork",
+            "Theme writer",
+        ):
+            e.add(area, "pinned inventory or domain mismatch")
+        return e
+    e.profile.update(source_sha256=m.sha(source.encode()), contract="wd08b.4a")
+    for area, fn in (
+        ("Entity bindings", view.groups),
+        ("Service contracts", view.handlers),
+        ("Thermostat", view.climate),
+        ("Vehicle", view.telemetry),
+    ):
+        try:
+            fn(e)
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            e.add(area, "unsupported pinned structure")
+    if verified("settings") and verified("bridge"):
+        view.theme(found["settings"], e)
+    else:
+        e.add("Theme writer", "settings or bridge fingerprint mismatch")
+    artwork(Text(source), config, e, original=True)
     return e

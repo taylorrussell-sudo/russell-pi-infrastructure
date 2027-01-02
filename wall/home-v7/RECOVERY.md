@@ -1,7 +1,7 @@
-# WD-08B.4 · Owner procedure
+# WD-08B.5 · Owner procedure
 
-This supersedes the WD-08B.3 manual review file and all earlier installation
-instructions. The approved design and production baseline stay fixed. The
+This supersedes the WD-08B.4 qualification and all earlier installation
+instructions. Keep the previous case intact. Use a fresh checkout and case. The approved design and production baseline stay fixed. The
 candidate is for independent review. No production change is authorized.
 
 ## 1. One local qualification
@@ -21,7 +21,7 @@ utility. The default mode only reads local evidence after acquisition. It
 creates an exclusive 0700 case beside the checkout, with a 0600
 candidate.json. Both are outside HA and Git. It never runs v6, calls HA,
 reads auth storage, fetches art, triggers a script, invokes Restic or writes a
-production file. Send **only** the bounded report starting at WD-08B.4
+production file. Send **only** the bounded report starting at WD-08B.5
 QUALIFICATION. Never send the case, checkout paths, receipts, private
 screenshots, source, logs or storage files.
 
@@ -35,33 +35,35 @@ screenshots, source, logs or storage files.
   identify resources independently of order. Registration alone cannot
   prove an old dock is active. Unresolved remote/HACS implementations are
   never fetched. Check for active competing navigation on the real client.
-* [Static recognition](inspect_v6.py) masks strings and comments, associates
-  exact declarations or labels with domain-checked aliases, and recognizes
-  narrowly defined helper substitutions, payloads, guards, group predicates,
-  more-info, theme writers and measurement relationships. E numbers, nearby
-  words and helper context are diagnostic only. Unknown, mixed, indirect or
-  unrecognized contracts remain exceptions. It supports direct empty script
-  calls and script.turn_on with only entity_id. It never reconstructs script
-  bodies or supplies new parameters. The existing scripts remain authoritative.
-  Check declared script behavior and the vehicle warning against existing
-  household acceptance evidence. No UI or static scan proves physical results.
-* A literal local image or resolved single reference must match a regular
-  local PNG/JPEG (.jpg) or WebP with the expected signature. Its path and
-  digest stay private. A remote src requires an owner decision on using an
-  authorized, identical local original. A missing or dynamic reference needs
-  a verifiable association. No automatic substitution, remote fallback or
-  omission. Core control results are still reported.
-* The existing browser theme authority must provide get, set(object), reset
-  and subscribe, with effectiveTheme and clock or minute boundaries. The
-  adapter checks actual reads and write readback. Only supported live °C
-  controls with a valid step, limits, mode and service can change a target.
-  Missing units, permissions and telemetry need runtime checks. Only a
-  proven report-time cutoff on the corresponding battery or charger is
-  accepted. A missing report time disables vehicle trials. Changes in value
-  are not a refresh signal. Do not infer a charging vehicle from EVSE power.
+* [Static recognition](inspect_v6.py) requires the exact Home, settings and
+  bridge fingerprints. It checks WD-08B.4A line windows, literal domains,
+  collections, data-action and data-entity links, service helper, script
+  targets, visibility and confirmation guards. The earlier generic recognizer
+  remains limited to synthetic regression examples. No fallback can bypass
+  the pinned checks. The two outdoor switches form the Christmas group.
+  Tree and Twinkly use explicit light services and separate HA more-info.
+  The four original scripts receive script.turn_on with entity_id only.
+* The installed thermostat delegates to HA. Its details remain available
+  through native more-info. E14 supplies the independent indoor measurement.
+  Only an explicit outside-temperature association selects E15. Otherwise
+  E15 stays unassigned and the weather reading needs runtime verification.
+* The charger threshold and comparison come from the private E10 expression.
+  E11 alone cannot establish charging. An explicit positive connection label
+  permits connection wording. E17 supplies the status directly. No custom
+  enum table, last_updated test, last_reported requirement or age policy.
+  The adapter guards unavailable, contradictory, explicitly stale and fault
+  states. The shared controller retains numeric minutes, partial updates,
+  rejection handling, reset, route checks and browser-local persistence.
+* Only the original literal HTTPS image from the verified source qualifies.
+  The URL stays in the private candidate and subsequently the authenticated
+  dashboard. No external URL goes into a public module. Credentials, query
+  strings, fragments, IP addresses, local hosts, traversal and unsupported
+  image paths fail closed. The browser uses an anonymous image request with
+  no referrer. A failed load displays Image unavailable. No proxy, separate
+  downloader, persistent cache, new host or substitute asset is installed.
+  Control checks are reported independently from artwork.
 * When an already authorized restored config directory is available in
-  WD08_RESTORED_CONFIG or PRE, compare the two stores and recognized local
-  art with metadata. Only a matching copy can supply optional historical
+  WD08_RESTORED_CONFIG or PRE, compare both stores and their metadata. Only a matching copy can supply optional historical
   recorder evidence. The query is immutable and restricted to resolved
   measurement roles. It never opens the active database. No matching restore
   or protected WD-00 receipt leaves a separate recovery review. There is no
@@ -76,6 +78,27 @@ with existing Restic/Rclone access, a successful guarded pre-change receipt,
 the usual WD-00 coordination and a quiet dashboard editing window. Keep the
 existing recovery record independently reachable. No overlapping maintenance,
 ambiguous WD-00 transaction, job, restart, retention change or live storage edit.
+
+**Runtime and artwork gate.** During the approved installation window,
+use the existing signed-in HA UI and the working v6 view. Without calling
+services, compare the actual states and attributes, service availability and
+permissions against the private candidate. Confirm indoor/outdoor sources,
+°C, supported target, step, bounds and mode. If an adjustment prerequisite
+is absent, require working native details and disabled compact adjustment.
+Check battery %, km, W or kW, the extracted threshold in raw units, the
+binary sensor meaning, current charger status and existing script availability.
+Keep uncertain data and trials guarded. Stop for any unexplained discrepancy.
+Never expose the private map or ask for new credentials.
+
+Before staging, the owner must approve continued use of the original host
+and image under the existing provider terms. Confirm the original reference
+is direct, trusted, non-redirecting and suitable for anonymous cross-origin
+display. The provider will see a browser request and client network address.
+The existing origin policy and provider CORS settings must allow it. The
+browser may follow redirects. Do not approve an untrusted or redirecting
+source. No fetch occurs during qualification. Invoking stage-approved-image
+explicitly confirms this decision for installation. If approval or compatibility
+is missing, stop before changing HA. Do not substitute another image.
 
 [Recovery checks](recovery.py) use the existing [WD-00 selector](../../tools/wd00/snapshots.py),
 the single installed guard drop-in or existing WD00_ROOT, and the corresponding
@@ -109,7 +132,7 @@ wd08_check() (
   umask 077
   bundle="$WD08B/case/bundle"
   www="$HOME/HomeAssistant/config/www"
-  if test ! -e "$bundle"; then wd08_check stage; fi
+  if test ! -e "$bundle"; then wd08_check stage-approved-image; fi
   wd08_check check
   for name in russell-wall-v7.js production-v7.js; do
     test ! -e "$www/$name" && test ! -L "$www/$name" || exit 1
@@ -125,8 +148,8 @@ second authenticated admin tab for reversal. Do not upload the case or
 dashboard to www. Transfer the JSON only via a private local editor/clipboard.
 
 1. Settings → Dashboards → Resources. Add exactly one JavaScript module
-   `/local/production-v7.js?v=fcfd2c3a164f`. Its import selects
-   `russell-wall-v7.js?v=3cf45e585a3d`. Keep all original 59 entries.
+   `/local/production-v7.js?v=db4fa6685c49`. Its import selects
+   `russell-wall-v7.js?v=d27d487d867d`. Keep all original 59 entries.
 2. At /wall-integration-test edit the dashboard in the raw editor. Replace
    only its configuration with the complete private bundle/after.json.
    JSON is valid YAML. Save, let HA persist, reload the frontend normally
@@ -149,8 +172,8 @@ visibility override. Confirm actual frontend behavior before acceptance.
   household and native kiosk, External Viewer, Music, fixed-dark Spotify and
   Chores. Verify no other dashboard changed.
 * As the existing wall user compare real values, units, modes, bounds,
-  increments, scripts and service availability. Verify local original image,
-  battery, range, separate charger state/power, freshness and disconnect
+  increments, scripts and service availability. Verify the original image,
+  battery, range, separate charger state/power, explicit stale flags and disconnect
   handling. Confirm no sauna, read-only radon in Systems, no unsolicited
   dispatch. Check details separately from toggles, Christmas management first,
   independent tree and Twinkly, cancel Departure and vehicle prompts. Keep
@@ -172,9 +195,9 @@ visibility override. Confirm actual frontend behavior before acceptance.
   record. Keep protected snapshots. Never restore over active files.
 
 The WD-00 archive prefix is /home-assistant/config. Required members are
-.storage/lovelace.wall_integration_test, .storage/lovelace_resources, selected
-www artwork and, after installation, www/production-v7.js and
-www/russell-wall-v7.js. Private runtime bindings are inside the dashboard.
+.storage/lovelace.wall_integration_test, .storage/lovelace_resources, and, after installation, www/production-v7.js and
+www/russell-wall-v7.js. The private bindings and original image reference are inside the dashboard.
+The remote image bytes are outside the backup and depend on the provider.
 The registered inline fallback resources, settings and bridge are in the
 resource store. Browser-local preferences remain on each client. Retain recent
 verified evidence for unchanged loaders, scripts, dashboard registration,

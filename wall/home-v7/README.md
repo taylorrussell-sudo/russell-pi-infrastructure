@@ -1,7 +1,7 @@
 # Russell Wall Home v7 · WD-08B
 
-**WD-08B.4 · Ready for independent review. Installation requires private
-source qualification.** [Frozen design](DESIGN.md) · [Implementation handoff](WD-08B.4-2027-01-01.md) ·
+**WD-08B.5 · Ready for independent review. Installation requires private
+source qualification.** [Frozen design](DESIGN.md) · [Implementation handoff](WD-08B.5-2027-01-02.md) ·
 [Owner preflight, installation, rollback and recovery](RECOVERY.md)
 
 Start with the single pinned command in [PR #14](https://github.com/taylorrussell-sudo/russell-pi-infrastructure/pull/14).
@@ -10,8 +10,10 @@ The manual WD-08B.3 review template is retired. Never upload the private case.
 
 ### Production adapter with synthetic bindings
 
-The following captures use the actual entry and migrated Home card. Sauna
-is absent. The original image has no verified local reference here.
+[WD-08B.5 Frost confirmation](evidence/frost-confirmation.png) uses the
+production profile with anonymized bindings. A blocked synthetic image
+demonstrates the unavailable label. No remote artwork was accessed.
+The earlier captures below show the same frozen layout with sauna hidden.
 
 | Layout | Dark | Light |
 |---|---|---|
@@ -80,14 +82,15 @@ For the complete verification, also run these from this directory.
 
 ```bash
 sha256sum -c SHA256SUMS
-python3 -B -m unittest -v test_migration test_qualification
+python3 -B -m unittest -v test_migration test_qualification test_installed
 python3 -B integration.py
 ENGINE=webkit python3 -B integration.py
 ```
 
-Use `python3 -B integration.py --capture` for the four new screenshots.
-[Missing report time](evidence/report-unknown.png) shows the guarded vehicle
-controls. Reproduce with `python3 -B integration.py --capture-qualification`.
+Use `python3 -B integration.py --capture-profile` for the Frost dialog.
+The original layout captures use `--capture`. The [older timestamp fixture](evidence/report-unknown.png)
+covers a legacy synthetic policy only. The installed profile has no such
+cutoff or mandatory report time.
 The fixtures deliberately use an unrelated alias mapping, simulated HA
 services, an isolated theme double and intercepted routes. No native HA
 app, authentication, device or cloud service is required.

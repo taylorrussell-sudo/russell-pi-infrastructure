@@ -246,6 +246,156 @@ def run(pw):
     print(
         "production entry and adapter with synthetic permissions, bindings, measurements and intents passed"
     )
+    # Only the resulting bindings reach the browser, never the v6 text.
+    from test_installed import migrated, IMAGE
+
+    images = []
+
+    def intercept_image(route):
+        images.append(route.request.headers)
+        # Synthetic empty response. Never fetch or substitute vehicle art.
+        route.fulfill(status=404, body="", headers={"Access-Control-Allow-Origin": "*"})
+
+    p.route(IMAGE, intercept_image)
+    p.goto(public + "/wall-integration-test/route_1")
+    p.evaluate(PEER, m.transform(dashboard(), migrated())["views"])
+    run_js("""
+    window.patches=[];
+    const settings={mode:'auto',lightStart:420,darkStart:1140};
+    window.__russellWallThemeSettingsV1={
+      get(){return {...settings,effectiveTheme:'dark'}},
+      subscribe(fn){fn(this.get());return ()=>{}},
+      set(patch){patches.push(patch);if(window.rejectTheme)return false; Object.assign(settings,patch);return true},
+      reset(){return this.set({mode:'auto',lightStart:420,darkStart:1140})}
+    };
+    for(const id of profile.members)peer.states[id]={state:'off',attributes:{}};
+    state('outside','3',{unit_of_measurement:'°C'});
+    state('charger','Standby');state('link','on');
+    for(const v of Object.values(peer.states))delete v.last_reported;
+    dispatchEvent(new Event("pageshow"))
+    """)
+    expect(p.locator(".car")).to_contain_text("Image unavailable")
+    assert images and all("referer" not in h and "cookie" not in h for h in images)
+    assert p.evaluate(
+        "home.adapter.read(peer).outside===3 && home.adapter.read(peer).vehicle.warm"
+    )
+    expect(p.locator(".car")).to_contain_text("Connected · Idle")
+    for width, height in SIZES:
+        size(width, height)
+        assert not p.evaluate(CHECK), (width, p.evaluate(CHECK))
+    size(430, 932)
+    assert not p.evaluate("calls")
+    tap("info-tree")
+    tap("info-spark")
+    run_js("delete peer.states[ids.climate].attributes.target_temp_step")
+    expect(btn("plus")).to_be_disabled()
+    assert p.evaluate("attempt('plus',18)")
+    tap("climate")
+    assert p.evaluate("details.splice(0)") == [
+        "light.fixture_4",
+        "light.fixture_5",
+        "climate.fixture_9",
+    ]
+    run_js(
+        "peer.states[ids.climate].attributes.target_temp_step=.5; peer.config.unit_system.temperature='°F'"
+    )
+    expect(btn("minus")).to_be_disabled()
+    run_js("peer.config.unit_system.temperature='°C'")
+    tap("plus")
+    tap("toggle-fan")
+    tap("toggle-tree")
+    run_js("state('spark','on',{brightness:128})")
+    tap("toggle-spark")
+    assert p.evaluate("calls.splice(0)") == [
+        [
+            "climate",
+            "set_temperature",
+            dict(entity_id="climate.fixture_9", temperature=18),
+        ],
+        ["switch", "toggle", dict(entity_id="switch.fixture_3")],
+        ["light", "turn_on", dict(entity_id="light.fixture_4")],
+        ["light", "turn_off", dict(entity_id="light.fixture_5")],
+    ]
+    run_js("peer.states[profile.members[0]].state='on'")
+    expect(btn("info-string")).to_contain_text("Partial")
+    tap("info-string")
+    assert not p.evaluate("calls")
+    tap("member-1")
+    tap("christmas")
+    tap("close")
+    assert p.evaluate("calls.splice(0)") == [
+        ["switch", "toggle", dict(entity_id="switch.fixture_7")],
+        ["script", "turn_on", dict(entity_id="script.fixture_18")],
+    ]
+    run_js("peer.states[profile.members[1]].state='on'")
+    expect(btn("info-string")).to_contain_text("On")
+    for key, n in [("warm", 20), ("frost", 19), ("departure", 21)]:
+        confirm = "confirm" if n == 21 else "confirm-vehicle"
+        assert p.evaluate("attempt('confirm-vehicle') && attempt('confirm')")
+        tap(key)
+        if key == "frost" and "--capture-profile" in sys.argv:
+            p.screenshot(path=ROOT / "evidence" / "frost-confirmation.png")
+        tap("close")
+        assert not p.evaluate("calls")
+        tap(key)
+        tap(confirm)
+        assert p.evaluate("calls.splice(0)") == [
+            ["script", "turn_on", dict(entity_id=f"script.fixture_{n}")]
+        ]
+        assert p.evaluate("attempt('confirm-vehicle') && attempt('confirm')")
+    tap("warm")
+    run_js("state('battery','unavailable')")
+    expect(p.locator("dialog")).not_to_be_visible()
+    expect(btn("warm")).to_be_disabled()
+    run_js(
+        "state('battery','75',{unit_of_measurement:'%'});state('power','37',{unit_of_measurement:'W'})"
+    )
+    expect(p.locator(".car")).to_contain_text("Connected · Idle")
+    run_js("state('power','7200',{unit_of_measurement:'W'})")
+    expect(p.locator(".car")).to_contain_text("Conflicting data")
+    expect(btn("warm")).to_be_disabled()
+    run_js("state('charger','Charging')")
+    expect(p.locator(".car")).to_contain_text("7.2 kW")
+    expect(btn("frost")).to_be_enabled()
+    for command in [
+        "state('link','off')",
+        "state('link','on');state('charger','Fault')",
+        "state('charger','unavailable')",
+        "state('charger','Charging');peer.states[ids.battery].attributes.stale=true",
+    ]:
+        run_js(command)
+        expect(btn("frost")).to_be_disabled()
+    assert not p.evaluate("calls")
+    tap("display")
+    tap("light")
+    p.locator("[name=light]").select_option("21:15")
+    p.locator("[name=dark]").select_option("06:00")
+    tap("save")
+    assert p.evaluate("patches.splice(0)") == [
+        dict(mode="light"),
+        dict(lightStart=1275, darkStart=360),
+    ]
+    tap("reset")
+    assert p.evaluate("home.adapter.preferences()") == dict(
+        mode="auto", light="07:00", dark="19:00"
+    )
+    run_js("window.rejectTheme=true")
+    for k in ("reset", "auto", "light"):
+        tap(k)
+        expect(p.locator("dialog")).to_contain_text("Unavailable")
+        tap("close")
+        tap("display")
+    tap("close")
+    assert p.evaluate("""()=>{for(const modify of [b=>b.art='http://images.example/x.png',b=>b.art='https://127.0.0.1/x.png',b=>b.art='https://images.example/x.png?token=x',b=>b.confirm=['departure'],b=>b.members[1]=b.ids.radon]){
+      const b=structuredClone(profile);modify(b);
+      try{document.createElement('russell-home-layout-v7-card').setConfig({bindings:b});return false}catch{}}
+      return true}""")
+    assert not p.evaluate("calls")
+    assert not errors, errors
+    assert len(images) == 1, "artwork retried during data updates"
+    print(
+        "WD-08B.4A profile, guarded actions, telemetry, thermostat fallback, minute patches and private image policy passed"
+    )
     # Intercept the exact native loopback origin in Playwright. No live endpoint.
     p.goto(local + "/wall-integration-test/route_4?kiosk&cache")
     p.add_script_tag(

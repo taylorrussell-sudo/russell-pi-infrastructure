@@ -417,8 +417,9 @@ function vehicle(v, charger, art) {
     : v.stale
       ? "Stale data"
       : escape(v.status);
-  const image =
-    typeof art === "string" && /^\/local\/[\w/-]+\.(png|webp|jpg)$/i.test(art)
+  const image = v.originalImage
+    ? '<img alt="Black IONIQ 5" crossorigin="anonymous" referrerpolicy="no-referrer">'
+    : typeof art === "string" && /^\/local\/[\w/-]+\.(png|webp|jpg)$/i.test(art)
       ? `<img alt="Black IONIQ 5" src="${art}">`
       : "";
   return `<section class="car">
@@ -485,7 +486,10 @@ class Home extends HTMLElement {
     });
     this.refresh = () => {
       clearTimeout(this.timer);
-      if (document.hidden && ["departure", "group"].includes(this.panel))
+      if (
+        document.hidden &&
+        ["departure", "group", "warm", "frost"].includes(this.panel)
+      )
         this.dialog.close();
       if (!this.isConnected || document.hidden) return;
       watchTheme(this);
@@ -500,6 +504,7 @@ class Home extends HTMLElement {
   }
   setConfig(config) {
     this.dialog.close();
+    this.failedArt = null;
     this.binding = undefined;
     if (this.isConnected) this.update();
     if (typeof adapter === "function")
@@ -561,6 +566,8 @@ class Home extends HTMLElement {
       }
     }
     if (
+      (["warm", "frost"].includes(this.panel) &&
+        !this.model.vehicle?.[this.panel]) ||
       (this.panel === "departure" && !this.model.departure) ||
       (this.panel === "group" && !this.model.group)
     )
@@ -572,12 +579,31 @@ class Home extends HTMLElement {
     const html = view(this.model);
     if (this.dialog.open && ["systems", "sauna", "group"].includes(this.panel))
       this.open(this.panel);
-    if (html === this.last) return;
+    if (html === this.last && this.lastArt === this.model.art) return;
+    this.lastArt = this.model.art;
     this.last = html;
     const focus = this.shadowRoot.activeElement?.dataset.action;
+    const original = this.page.querySelector("img[crossorigin]");
     this.page.innerHTML = html;
     const image = this.page.querySelector("img");
-    image?.addEventListener("error", () => image.remove(), { once: true });
+    if (image && this.model.vehicle?.originalImage) {
+      const src = this.model.art;
+      const unavailable = () => {
+        if (!this.page.contains(image)) return;
+        this.failedArt = src;
+        const notice = document.createElement("small");
+        notice.textContent = "Image unavailable";
+        image.replaceWith(notice);
+      };
+      if (this.failedArt === src) unavailable();
+      else if (original?.getAttribute("src") === src)
+        image.replaceWith(original);
+      else {
+        image.addEventListener("error", unavailable, { once: true });
+        image.src = src;
+      }
+    } else
+      image?.addEventListener("error", () => image.remove(), { once: true });
     if (focus && !this.dialog.open)
       this.page
         .querySelector(`[data-action="${focus}"]`)
@@ -586,37 +612,54 @@ class Home extends HTMLElement {
   open(id) {
     const m = this.model;
     const prefs = id === "display" ? this.adapter?.preferences?.() : null;
-    const content = {
-      group: [
-        "Christmas Lights",
-        (m.group ?? [])
-          .map(
-            (item, i) =>
-              `<p>${button("member-" + i, item.label, escape(item.label) + " · " + item.status, item.enabled)}</p>`,
-          )
-          .join("") +
-          button(
-            "christmas",
-            "Run Christmas Lights",
-            "Run Christmas Lights",
-            m.christmas === true,
-          ),
-      ],
-      departure: [
-        "Morning Departure",
-        `<p>Run the morning routine? Vehicle preconditioning is unverified. Check the vehicle before leaving.</p><div class="actions">${button("close", "Cancel", "Cancel")}${button("confirm", "Confirm departure", "Confirm", !!m.departure, "primary")}</div>`,
-      ],
-      sauna: [
-        "Sauna",
-        `<p>${escape(m.sauna?.state)}</p><p>${escape(m.sauna?.detail)}</p><p>Read only · No heater controls</p>`,
-      ],
-      systems: [
-        "Systems",
-        `<p>Radon fan · ${m.radon?.stale ? "Stale data" : escape(m.radon?.status)}</p>`,
-      ],
-      display: [
-        "Display",
-        `<p>Appearance on this browser</p>
+    const vehiclePrompt = ["warm", "frost"].includes(id)
+      ? [
+          id === "warm" ? "Warm cabin" : "Frost trial",
+          '<p>Run vehicle preconditioning? Vehicle operation is unverified.</p><div class="actions">' +
+            button("close", "Cancel", "Cancel") +
+            button(
+              "confirm-vehicle",
+              "Confirm vehicle request",
+              "Confirm",
+              !!m.vehicle?.[id],
+              "primary",
+            ) +
+            "</div>",
+        ]
+      : null;
+    const content =
+      vehiclePrompt ??
+      {
+        group: [
+          "Christmas Lights",
+          (m.group ?? [])
+            .map(
+              (item, i) =>
+                `<p>${button("member-" + i, item.label, escape(item.label) + " · " + item.status, item.enabled)}</p>`,
+            )
+            .join("") +
+            button(
+              "christmas",
+              "Run Christmas Lights",
+              "Run Christmas Lights",
+              m.christmas === true,
+            ),
+        ],
+        departure: [
+          "Morning Departure",
+          `<p>Run the morning routine? Vehicle preconditioning is unverified. Check the vehicle before leaving.</p><div class="actions">${button("close", "Cancel", "Cancel")}${button("confirm", "Confirm departure", "Confirm", !!m.departure, "primary")}</div>`,
+        ],
+        sauna: [
+          "Sauna",
+          `<p>${escape(m.sauna?.state)}</p><p>${escape(m.sauna?.detail)}</p><p>Read only · No heater controls</p>`,
+        ],
+        systems: [
+          "Systems",
+          `<p>Radon fan · ${m.radon?.stale ? "Stale data" : escape(m.radon?.status)}</p>`,
+        ],
+        display: [
+          "Display",
+          `<p>Appearance on this browser</p>
  ${
    prefs
      ? `<div class="actions">${["light", "dark", "auto"].map((mode) => button(mode, mode, mode[0].toUpperCase() + mode.slice(1), true, prefs.mode === mode ? "primary" : "")).join("")}</div>
@@ -627,24 +670,31 @@ class Home extends HTMLElement {
  }
  <p>These preferences don’t change the physical wall monitor or its sleep schedule.</p>
  ${button("systems", "Systems", "Systems" + (m.radon?.abnormal && !m.radon.stale ? " · Check fan" : ""))}`,
-      ],
-      error: [
-        "Unavailable",
-        "<p>Couldn’t complete this action. Check the current state before trying again.</p>",
-      ],
-    }[id];
+        ],
+        error: [
+          "Unavailable",
+          "<p>Couldn’t complete this action. Check the current state before trying again.</p>",
+        ],
+      }[id];
     this.panel = id;
     this.dialog.innerHTML = `<div class="row"><h2 id="title">${content[0]}</h2>${button("close", "Close", "×")}</div>${content[1]}`;
     if (!this.dialog.open) this.dialog.showModal();
     else this.dialog.querySelector("button").focus();
   }
   async clickAction(id) {
-    if (id === "close") return this.dialog.close();
+    if (id === "close") {
+      this.panel = null;
+      return this.dialog.close();
+    }
     if (id === "info-string" && this.model.group) return this.open("group");
     if (["display", "departure", "sauna", "systems"].includes(id))
       return this.open(id);
     if (this.pending || !this.adapter || !this.isConnected || document.hidden)
       return;
+    if (this.adapter.vehiclePanel && ["warm", "frost"].includes(id)) {
+      if (!this.dialog.open && this.model.vehicle?.[id]) this.open(id);
+      return;
+    }
     this.pending = true;
     try {
       if (["light", "dark", "auto", "reset", "save"].includes(id)) {

@@ -83,7 +83,7 @@ class Recognition(TestCase):
         for old, new in pairs:
             for k, v in found.items():
                 found[k] = v.replace(old, new)
-        return iv.analyze(found, self.base)
+        return iv.analyze_legacy_sample(found, self.base)
 
     def test_bindings_are_semantic(self):
         ev = self.extract()
@@ -220,6 +220,8 @@ class Qualification(TestCase):
         import shutil
 
         test_migration.Migration.setUp(self)
+        # Legacy examples still exercise their original synthetic grammar.
+        self.enterContext(patch.object(iv, "analyze", iv.analyze_legacy_sample))
         root = self.config.parent
         self.enterContext(patch.object(Path, "home", return_value=root))
         self.case = root / ".wd08b.abcdefgh" / "case"

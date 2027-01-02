@@ -1,4 +1,4 @@
-"""WD-08B.4 shared pure checks and owner-only rollback staging. Use qualify.py."""
+"""WD-08B.5 shared pure checks and owner-only rollback staging. Use qualify.py."""
 
 import base64
 import copy
@@ -230,20 +230,131 @@ def extract(found):
     return extract_home(found["home"])
 
 
+# Owner-reviewed WD-08B.4A relationships. Order alone never selects this
+# contract. inspect_v6.analyze verifies the bytes, collections and handlers.
+V6_ROLES = dict(
+    desk="E1",
+    patio="E2",
+    fan="E3",
+    tree="E4",
+    spark="E5",
+    weather="E8",
+    climate="E9",
+    power="E10",
+    link="E11",
+    battery="E12",
+    range="E13",
+    indoor="E14",
+    radon="E16",
+    charger="E17",
+    christmas="E18",
+    frost="E19",
+    warm="E20",
+    departure="E21",
+)
+V6_ACTIONS = dict(
+    desk="toggle",
+    patio="toggle",
+    fan="toggle",
+    tree="explicit",
+    spark="explicit",
+    members="toggle",
+    **{k: "start" for k in SCRIPTS},
+)
+
+
+def original_image(url):
+    """One direct HTTPS image. No userinfo, query, IPs, local hosts or redirects in configuration."""
+    if (
+        not isinstance(url, str)
+        or len(url) > 2048
+        or not re.fullmatch(
+            r"https://(?:[a-zA-Z0-9][a-zA-Z0-9-]{0,62}\.)+[A-Za-z]{2,63}/(?:[A-Za-z0-9_./~+-]|%20)+\.(?:png|jpe?g|webp)",
+            url,
+            re.I,
+        )
+    ):
+        return False
+    parsed = urlsplit(url)
+    return (
+        url.startswith("https://")
+        and not parsed.hostname.endswith(
+            (
+                ".local",
+                ".internal",
+                ".localhost",
+                ".lan",
+                ".home",
+                ".localdomain",
+                ".arpa",
+            )
+        )
+        and not {"", ".", ".."}.intersection(parsed.path.split("/")[1:])
+    )
+
+
+def validate_v6(p, aliases, source):
+    check(
+        (len(source.encode()), sha(source.encode())) == PINS["home"]
+        and aliases == extract_home(source),
+        "pinned Home resource",
+    )
+    check(
+        p["roles"] == V6_ROLES or p["roles"] == dict(V6_ROLES, outside="E15"),
+        "installed roles",
+    )
+    check(
+        p["actions"] == V6_ACTIONS
+        and p["confirm"] == ["warm", "frost", "departure"]
+        and p["members"] == ["E6", "E7"]
+        and p["group"] == "all"
+        and p["theme"] == "minutes"
+        and {"tree", "spark"} <= set(p["details"])
+        and p["link"] in ("connected", "indicator")
+        and p["positive"] == "on",
+        "installed controls",
+    )
+    threshold = p["threshold"]
+    check(
+        set(threshold) == {"operator", "value"}
+        and threshold["operator"] in (">", ">=")
+        and type(threshold["value"]) in (float, int)
+        and 0 <= threshold["value"] < float("inf")
+        and (threshold["operator"] == ">" or threshold["value"] > 0),
+        "charger comparison",
+    )
+    art = p["artwork"]
+    check(
+        isinstance(art, dict)
+        and set(art) == {"remote"}
+        and original_image(art["remote"])
+        and art["remote"] in source,
+        "original image policy",
+    )
+
+
 def bindings(profile, aliases, source, config):
     p = copy.deepcopy(profile)
     check(
         p.pop("source_sha256", None) == sha(source.encode()), "source review identity"
     )
-    check(
-        set(p)
-        == set(
-            "roles actions members theme group link positive states details age confirm artwork".split()
-        ),
-        "review fields",
+    installed = p.pop("contract", None)
+    check(installed in (None, "wd08b.4a"), "unsupported contract")
+    fields = set(
+        "roles actions members theme group link positive details confirm artwork".split()
     )
+    check(
+        set(p) == fields | ({"threshold"} if installed else {"states", "age"}),
+        "contract fields",
+    )
+    if installed:
+        validate_v6(p, aliases, source)
     mapping = p.pop("roles")
-    check(mapping.keys() == ROLES.keys() | {"indoor"}, "role set")
+    check(
+        mapping.keys() == ROLES.keys() | {"indoor"}
+        or (installed and mapping.keys() == ROLES.keys() | {"indoor", "outside"}),
+        "role set",
+    )
     indoor = mapping.pop("indoor")
     ids = {key: aliases[value] for key, value in mapping.items()}
     if indoor != "current_temperature":
@@ -281,7 +392,10 @@ def bindings(profile, aliases, source, config):
     check(
         p["theme"] in ("clock", "minutes")
         and p["group"] in ("any", "all")
-        and p["link"] in ("connected", "charging")
+        and (
+            p["link"] in ("connected", "charging")
+            or (installed and p["link"] == "indicator")
+        )
         and p["positive"] in ("on", "off"),
         "measurement or theme contract",
     )
@@ -302,6 +416,10 @@ def bindings(profile, aliases, source, config):
             "detail or confirmation contract",
         )
     check("departure" in p["confirm"], "departure confirmation")
+    if installed:
+        p["art"] = p.pop("artwork")["remote"]
+        p["version"] = 2
+        return p
     check(
         p["age"].keys() == {"charger", "vehicle"}
         and all(type(v) is int and v > 0 for v in p["age"].values()),
@@ -542,7 +660,7 @@ def process(mode, config, files, profile, bundle, expected, restored, evidence):
             mode in ("check", "rolled"),
         )
     targets = [DASH, RES]
-    if "art" in bound:
+    if bound.get("art", "").startswith("/local/"):
         targets.append("www/" + bound["art"][7:])
     for k, v in files.items():
         path = "www/" + k

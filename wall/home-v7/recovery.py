@@ -19,7 +19,7 @@ PREFIX = "/home-assistant/config/"
 def targets(profile, post=False):
     keys = [m.DASH, m.RES]
     art = profile.get("artwork")
-    if isinstance(art, dict):
+    if isinstance(art, dict) and "path" in art:
         keys.append("www/" + art["path"][7:])
     if post:
         keys.extend(["www/" + m.ENTRY, "www/" + m.MAIN])
