@@ -1,4 +1,4 @@
-"""Read WD-00 local evidence. Only checkpoint() can contact Restic, after approval."""
+"""Read WD-00 local evidence. Only an approved targeted verification may contact Restic."""
 
 import os
 from pathlib import Path
@@ -99,7 +99,11 @@ def checkpoint(config, case, profile, post=False, host=None):
             proof["started"] > accepted["at"],
             "need one successful post-acceptance backup",
         )
-    keys = targets(profile, post)
+    return restore_members(config, case, targets(profile, post), proof, host)
+
+
+def restore_members(config, case, keys, proof, host):
+    """Use a previously gated guarded-job receipt for an exact private comparison."""
     required = snapshots.HA_FILES | {PREFIX + k for k in keys}
     identifier = snapshots.discover(
         host, proof, required=required, snapshot=os.getenv("WD08_SNAPSHOT") or None

@@ -1,0 +1,1354 @@
+{
+  "wall-home-missing": {
+    "before": {
+      "main": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "dock": [
+        420,
+        964,
+        1080,
+        89
+      ],
+      "surround": [
+        0,
+        0,
+        1920,
+        1080
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        946,
+        946
+      ],
+      "overflow": "auto",
+      "page": 1080,
+      "width": 1920,
+      "frame": null,
+      "image": null,
+      "active": [
+        "/wall-integration-test/home"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 0
+    },
+    "after": {
+      "main": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "dock": [
+        420,
+        964,
+        1080,
+        89
+      ],
+      "surround": [
+        0,
+        0,
+        1920,
+        1080
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        946,
+        946
+      ],
+      "overflow": "auto",
+      "page": 1080,
+      "width": 1920,
+      "frame": null,
+      "image": null,
+      "active": [
+        "/wall-integration-test/home"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 0
+    }
+  },
+  "wall-home": {
+    "before": {
+      "main": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "dock": [
+        420,
+        964,
+        1080,
+        89
+      ],
+      "surround": [
+        0,
+        0,
+        1920,
+        1080
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        946,
+        946
+      ],
+      "overflow": "auto",
+      "page": 1080,
+      "width": 1920,
+      "frame": null,
+      "image": [
+        1525,
+        600,
+        327,
+        140
+      ],
+      "active": [
+        "/wall-integration-test/home"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 0
+    },
+    "after": {
+      "main": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "dock": [
+        420,
+        964,
+        1080,
+        89
+      ],
+      "surround": [
+        0,
+        0,
+        1920,
+        1080
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        946,
+        946
+      ],
+      "overflow": "auto",
+      "page": 1080,
+      "width": 1920,
+      "frame": null,
+      "image": [
+        1447,
+        570,
+        404,
+        216
+      ],
+      "active": [
+        "/wall-integration-test/home"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 0
+    }
+  },
+  "wall-calendar": {
+    "before": {
+      "main": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "dock": [
+        420,
+        964,
+        1080,
+        89
+      ],
+      "surround": [
+        0,
+        0,
+        1920,
+        1080
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        946,
+        946
+      ],
+      "overflow": "auto",
+      "page": 1080,
+      "width": 1920,
+      "frame": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "image": null,
+      "active": [
+        "/wall-integration-test/calendar"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 0
+    },
+    "after": {
+      "main": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "dock": [
+        420,
+        964,
+        1080,
+        89
+      ],
+      "surround": [
+        0,
+        0,
+        1920,
+        1080
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        946,
+        946
+      ],
+      "overflow": "auto",
+      "page": 1080,
+      "width": 1920,
+      "frame": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "image": null,
+      "active": [
+        "/wall-integration-test/calendar"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 0
+    }
+  },
+  "wall-whitewater": {
+    "before": {
+      "main": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "dock": [
+        420,
+        964,
+        1080,
+        89
+      ],
+      "surround": [
+        0,
+        0,
+        1920,
+        1080
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        946,
+        946
+      ],
+      "overflow": "auto",
+      "page": 1080,
+      "width": 1920,
+      "frame": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "image": null,
+      "active": [
+        "/wall-integration-test/whitewater"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 0,
+      "mountain": {
+        "height": 850,
+        "scroll": 850,
+        "clearance": 96,
+        "footerGap": 103
+      }
+    },
+    "after": {
+      "main": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "dock": [
+        420,
+        964,
+        1080,
+        89
+      ],
+      "surround": [
+        0,
+        0,
+        1920,
+        1080
+      ],
+      "palette": [
+        "#0d1b28",
+        "#15283a",
+        "#b5cadd",
+        "#89d9ff",
+        "#0e1e30"
+      ],
+      "scroll": [
+        946,
+        946
+      ],
+      "overflow": "auto",
+      "page": 1080,
+      "width": 1920,
+      "frame": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "image": null,
+      "active": [
+        "/wall-integration-test/whitewater"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 0,
+      "mountain": {
+        "height": 946,
+        "scroll": 946,
+        "clearance": 0,
+        "footerGap": 103
+      }
+    }
+  },
+  "wall-music": {
+    "before": {
+      "main": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "dock": [
+        420,
+        964,
+        1080,
+        89
+      ],
+      "surround": [
+        0,
+        0,
+        1920,
+        1080
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        1016,
+        946
+      ],
+      "overflow": "auto",
+      "page": 1080,
+      "width": 1920,
+      "frame": null,
+      "image": null,
+      "active": [
+        "/wall-integration-test/music"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 0,
+      "panel": [
+        526,
+        526
+      ]
+    },
+    "after": {
+      "main": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "dock": [
+        420,
+        964,
+        1080,
+        89
+      ],
+      "surround": [
+        0,
+        0,
+        1920,
+        1080
+      ],
+      "palette": [
+        "#191e19",
+        "#222922",
+        "#bfc8b8",
+        "#becfae",
+        "#1d2e1c"
+      ],
+      "scroll": [
+        946,
+        946
+      ],
+      "overflow": "auto",
+      "page": 1080,
+      "width": 1920,
+      "frame": null,
+      "image": null,
+      "active": [
+        "/wall-integration-test/music"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 0,
+      "panel": [
+        526,
+        526
+      ]
+    }
+  },
+  "wall-spotify": {
+    "before": {
+      "main": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "dock": [
+        420,
+        964,
+        1080,
+        89
+      ],
+      "surround": [
+        0,
+        0,
+        1920,
+        1080
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        946,
+        946
+      ],
+      "overflow": "auto",
+      "page": 1080,
+      "width": 1920,
+      "frame": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "image": null,
+      "active": [
+        "/wall-integration-test/spotify"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 0
+    },
+    "after": {
+      "main": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "dock": [
+        420,
+        964,
+        1080,
+        89
+      ],
+      "surround": [
+        0,
+        0,
+        1920,
+        1080
+      ],
+      "palette": [
+        "#101010",
+        "#202020",
+        "#bfbfbf",
+        "#e4e4e4",
+        "#101010"
+      ],
+      "scroll": [
+        946,
+        946
+      ],
+      "overflow": "auto",
+      "page": 1080,
+      "width": 1920,
+      "frame": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "image": null,
+      "active": [
+        "/wall-integration-test/spotify"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 0
+    }
+  },
+  "wall-chores": {
+    "before": {
+      "main": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "dock": [
+        420,
+        964,
+        1080,
+        89
+      ],
+      "surround": [
+        0,
+        0,
+        1920,
+        1080
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        1080,
+        946
+      ],
+      "overflow": "auto",
+      "page": 1080,
+      "width": 1920,
+      "frame": null,
+      "image": null,
+      "active": [
+        "/wall-integration-test/chores"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 0,
+      "panel": [
+        819,
+        819
+      ]
+    },
+    "after": {
+      "main": [
+        0,
+        0,
+        1920,
+        946
+      ],
+      "dock": [
+        420,
+        964,
+        1080,
+        89
+      ],
+      "surround": [
+        0,
+        0,
+        1920,
+        1080
+      ],
+      "palette": [
+        "#111111",
+        "#1c1c1c",
+        "#bababa",
+        "#e1e1e1",
+        "#1c1c1c"
+      ],
+      "scroll": [
+        946,
+        946
+      ],
+      "overflow": "auto",
+      "page": 1080,
+      "width": 1920,
+      "frame": null,
+      "image": null,
+      "active": [
+        "/wall-integration-test/chores"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 0,
+      "panel": [
+        781,
+        781
+      ]
+    }
+  },
+  "phone-home-missing": {
+    "before": {
+      "main": [
+        0,
+        174,
+        430,
+        654
+      ],
+      "dock": [
+        0,
+        834,
+        430,
+        58
+      ],
+      "surround": [
+        0,
+        115,
+        430,
+        817
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        654,
+        654
+      ],
+      "overflow": "auto",
+      "page": 966,
+      "width": 430,
+      "frame": null,
+      "image": null,
+      "active": [
+        "/wall-integration-test/home"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 115
+    },
+    "after": {
+      "main": [
+        0,
+        115,
+        430,
+        713
+      ],
+      "dock": [
+        0,
+        834,
+        430,
+        58
+      ],
+      "surround": [
+        0,
+        115,
+        430,
+        817
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        713,
+        713
+      ],
+      "overflow": "auto",
+      "page": 932,
+      "width": 430,
+      "frame": null,
+      "image": null,
+      "active": [
+        "/wall-integration-test/home"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 115
+    }
+  },
+  "phone-home": {
+    "before": {
+      "main": [
+        0,
+        174,
+        430,
+        654
+      ],
+      "dock": [
+        0,
+        834,
+        430,
+        58
+      ],
+      "surround": [
+        0,
+        115,
+        430,
+        817
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        654,
+        654
+      ],
+      "overflow": "auto",
+      "page": 966,
+      "width": 430,
+      "frame": null,
+      "image": [
+        245,
+        677,
+        158,
+        52
+      ],
+      "active": [
+        "/wall-integration-test/home"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 115
+    },
+    "after": {
+      "main": [
+        0,
+        115,
+        430,
+        713
+      ],
+      "dock": [
+        0,
+        834,
+        430,
+        58
+      ],
+      "surround": [
+        0,
+        115,
+        430,
+        817
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        713,
+        713
+      ],
+      "overflow": "auto",
+      "page": 932,
+      "width": 430,
+      "frame": null,
+      "image": [
+        245,
+        677,
+        158,
+        52
+      ],
+      "active": [
+        "/wall-integration-test/home"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 115
+    }
+  },
+  "phone-calendar": {
+    "before": {
+      "main": [
+        0,
+        174,
+        430,
+        654
+      ],
+      "dock": [
+        0,
+        834,
+        430,
+        58
+      ],
+      "surround": [
+        0,
+        115,
+        430,
+        817
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        654,
+        654
+      ],
+      "overflow": "auto",
+      "page": 966,
+      "width": 430,
+      "frame": [
+        0,
+        174,
+        430,
+        654
+      ],
+      "image": null,
+      "active": [
+        "/wall-integration-test/calendar"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 115,
+      "label": [
+        430,
+        43,
+        53,
+        "+2 more"
+      ]
+    },
+    "after": {
+      "main": [
+        0,
+        115,
+        430,
+        713
+      ],
+      "dock": [
+        0,
+        834,
+        430,
+        58
+      ],
+      "surround": [
+        0,
+        115,
+        430,
+        817
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        713,
+        713
+      ],
+      "overflow": "auto",
+      "page": 932,
+      "width": 430,
+      "frame": [
+        0,
+        115,
+        430,
+        713
+      ],
+      "image": null,
+      "active": [
+        "/wall-integration-test/calendar"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 115,
+      "label": [
+        430,
+        43,
+        53,
+        "+2 more"
+      ]
+    }
+  },
+  "phone-whitewater": {
+    "before": {
+      "main": [
+        0,
+        174,
+        430,
+        654
+      ],
+      "dock": [
+        0,
+        834,
+        430,
+        58
+      ],
+      "surround": [
+        0,
+        115,
+        430,
+        817
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        654,
+        654
+      ],
+      "overflow": "auto",
+      "page": 966,
+      "width": 430,
+      "frame": [
+        0,
+        174,
+        430,
+        654
+      ],
+      "image": null,
+      "active": [
+        "/wall-integration-test/whitewater"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 115,
+      "mountain": {
+        "height": 654,
+        "scroll": 2123,
+        "clearance": 0,
+        "footerGap": -1469
+      }
+    },
+    "after": {
+      "main": [
+        0,
+        115,
+        430,
+        713
+      ],
+      "dock": [
+        0,
+        834,
+        430,
+        58
+      ],
+      "surround": [
+        0,
+        115,
+        430,
+        817
+      ],
+      "palette": [
+        "#0d1b28",
+        "#15283a",
+        "#b5cadd",
+        "#89d9ff",
+        "#0e1e30"
+      ],
+      "scroll": [
+        713,
+        713
+      ],
+      "overflow": "auto",
+      "page": 932,
+      "width": 430,
+      "frame": [
+        0,
+        115,
+        430,
+        713
+      ],
+      "image": null,
+      "active": [
+        "/wall-integration-test/whitewater"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 115,
+      "mountain": {
+        "height": 713,
+        "scroll": 2123,
+        "clearance": 0,
+        "footerGap": -1410
+      }
+    }
+  },
+  "phone-music": {
+    "before": {
+      "main": [
+        0,
+        174,
+        430,
+        654
+      ],
+      "dock": [
+        0,
+        834,
+        430,
+        58
+      ],
+      "surround": [
+        0,
+        115,
+        430,
+        817
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        1510,
+        654
+      ],
+      "overflow": "auto",
+      "page": 966,
+      "width": 430,
+      "frame": null,
+      "image": null,
+      "active": [
+        "/wall-integration-test/music"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 115,
+      "panel": [
+        488,
+        488
+      ]
+    },
+    "after": {
+      "main": [
+        0,
+        115,
+        430,
+        713
+      ],
+      "dock": [
+        0,
+        834,
+        430,
+        58
+      ],
+      "surround": [
+        0,
+        115,
+        430,
+        817
+      ],
+      "palette": [
+        "#191e19",
+        "#222922",
+        "#bfc8b8",
+        "#becfae",
+        "#1d2e1c"
+      ],
+      "scroll": [
+        1390,
+        713
+      ],
+      "overflow": "auto",
+      "page": 932,
+      "width": 430,
+      "frame": null,
+      "image": null,
+      "active": [
+        "/wall-integration-test/music"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 115,
+      "panel": [
+        488,
+        488
+      ]
+    }
+  },
+  "phone-spotify": {
+    "before": {
+      "main": [
+        0,
+        174,
+        430,
+        654
+      ],
+      "dock": [
+        0,
+        834,
+        430,
+        58
+      ],
+      "surround": [
+        0,
+        115,
+        430,
+        817
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        654,
+        654
+      ],
+      "overflow": "auto",
+      "page": 966,
+      "width": 430,
+      "frame": [
+        0,
+        174,
+        430,
+        654
+      ],
+      "image": null,
+      "active": [
+        "/wall-integration-test/spotify"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 115
+    },
+    "after": {
+      "main": [
+        0,
+        115,
+        430,
+        713
+      ],
+      "dock": [
+        0,
+        834,
+        430,
+        58
+      ],
+      "surround": [
+        0,
+        115,
+        430,
+        817
+      ],
+      "palette": [
+        "#101010",
+        "#202020",
+        "#bfbfbf",
+        "#e4e4e4",
+        "#101010"
+      ],
+      "scroll": [
+        713,
+        713
+      ],
+      "overflow": "auto",
+      "page": 932,
+      "width": 430,
+      "frame": [
+        0,
+        115,
+        430,
+        713
+      ],
+      "image": null,
+      "active": [
+        "/wall-integration-test/spotify"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 115
+    }
+  },
+  "phone-chores": {
+    "before": {
+      "main": [
+        0,
+        174,
+        430,
+        654
+      ],
+      "dock": [
+        0,
+        834,
+        430,
+        58
+      ],
+      "surround": [
+        0,
+        115,
+        430,
+        817
+      ],
+      "palette": [
+        "#17231f",
+        "#202d29",
+        "#bacbc3",
+        "#486651",
+        "#f7f7ee"
+      ],
+      "scroll": [
+        932,
+        654
+      ],
+      "overflow": "auto",
+      "page": 966,
+      "width": 430,
+      "frame": null,
+      "image": null,
+      "active": [
+        "/wall-integration-test/chores"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 115,
+      "panel": [
+        656,
+        656
+      ]
+    },
+    "after": {
+      "main": [
+        0,
+        115,
+        430,
+        713
+      ],
+      "dock": [
+        0,
+        834,
+        430,
+        58
+      ],
+      "surround": [
+        0,
+        115,
+        430,
+        817
+      ],
+      "palette": [
+        "#111111",
+        "#1c1c1c",
+        "#bababa",
+        "#e1e1e1",
+        "#1c1c1c"
+      ],
+      "scroll": [
+        713,
+        713
+      ],
+      "overflow": "auto",
+      "page": 932,
+      "width": 430,
+      "frame": null,
+      "image": null,
+      "active": [
+        "/wall-integration-test/chores"
+      ],
+      "targets": true,
+      "overlap": 0,
+      "header": 115,
+      "panel": [
+        533,
+        533
+      ]
+    }
+  }
+}

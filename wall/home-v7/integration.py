@@ -274,7 +274,9 @@ def run(pw):
     for(const v of Object.values(peer.states))delete v.last_reported;
     dispatchEvent(new Event("pageshow"))
     """)
-    expect(p.locator(".car")).to_contain_text("Image unavailable")
+    p.wait_for_function("()=>home.artwork?.retryAt>0")
+    expect(p.locator(".car")).not_to_contain_text("Image unavailable")
+    expect(p.locator(".car img, .art")).to_have_count(0)
     assert images and all("referer" not in h and "cookie" not in h for h in images)
     assert p.evaluate(
         "home.adapter.read(peer).outside===3 && home.adapter.read(peer).vehicle.warm"
@@ -423,10 +425,10 @@ def run(pw):
         views[4]["cards"][0],
     )
     p.locator("iframe").wait_for()
-    assert (
-        p.evaluate("nativeConfig")
-        == dashboard()["views"][4]["cards"][0]["cards"][0]["kiosk_card"]
-    )
+    assert p.evaluate("nativeConfig") == {
+        **dashboard()["views"][4]["cards"][0]["cards"][0]["kiosk_card"],
+        "url": "https://kiosk.example/#dock-clearance=0",
+    }
     for w, h in SIZES:
         size(w, h)
         assert p.locator("main").evaluate("""main=>{
@@ -435,6 +437,20 @@ def run(pw):
   return native.layout==='panel'&&!main.scrollTop&&main.scrollHeight<=main.clientHeight+1&&
     Math.abs(frame.bottom-main.getBoundingClientRect().bottom)<=1&&frame.bottom<=main.nextElementSibling.getBoundingClientRect().top;
   }""")
+    for suffix, expected in [
+        ("#dock-clearance=96", "#dock-clearance=0"),
+        ("#other", "#other"),
+    ]:
+        assert p.evaluate(
+            """async ([shell, suffix])=>{
+          const saved=shell.card.kiosk_card;
+          saved.url += suffix;
+          const value=saved.url;
+          await wall.setConfig(shell);
+          return [saved.url===value, nativeConfig.url];
+        }""",
+            [views[4]["cards"][0], suffix],
+        ) == [True, "https://kiosk.example/" + expected]
     assert not errors, errors
     print(
         "native Whitewater loader, preserved kiosk_card and panel iframe double passed"
