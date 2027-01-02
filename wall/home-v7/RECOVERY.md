@@ -1,4 +1,7 @@
-# WD-08B.5b · Owner procedure
+# WD-08B.5b · Historical owner procedure
+
+For an existing v7 installation, use [WD-08C](UPDATE.md). The original
+transition and its acceptance gate below apply only to WD-08B.
 
 This supersedes the WD-08B.5a qualification and all earlier installation
 instructions. Keep the previous case intact. Use a fresh checkout and case. The approved design and production baseline stay fixed. The
